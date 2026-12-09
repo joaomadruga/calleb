@@ -14,7 +14,7 @@ def test_structured_decision_rejects_invalid_digit_action():
     with pytest.raises(ValueError):
         Decision(action="digits", digits="", reason="menu")
     with pytest.raises(ValueError):
-        Decision(action="voice", digits="1", reason="atendente")
+        Decision(action="voice", digits="1", reason="human agent")
     assert Decision(action="digits", digits="1", reason="menu").digits == "1"
 
 

@@ -8,13 +8,14 @@ import httpx
 from twilio.request_validator import RequestValidator
 
 from src.core.config import settings
+from src.core.goal import Goal
 
 
 @dataclass
 class TwilioCall:
     id: str
     destination: str
-    goal: str
+    goal: Goal
     sid: str | None = None
     status: str = "creating"
     mode: str = "menu"
@@ -47,9 +48,9 @@ class TwilioCalls:
         stream = html.escape(self.stream_url(call_id, "voice"), quote=True)
         return f'<Response><Connect><Stream url="{stream}"/></Connect></Response>'
 
-    async def create(self, destination: str, goal: str) -> TwilioCall:
+    async def create(self, destination: str, goal: Goal | str) -> TwilioCall:
         auth = self.credentials()
-        call = TwilioCall(id=uuid4().hex, destination=destination, goal=goal)
+        call = TwilioCall(id=uuid4().hex, destination=destination, goal=Goal.from_value(goal))
         self.calls[call.id] = call
         url = f"https://api.twilio.com/2010-04-01/Accounts/{settings.twilio_account_sid}/Calls.json"
         try:

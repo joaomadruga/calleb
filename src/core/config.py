@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     twilio_auth_token: str = ""
     twilio_from_number: str = ""
     public_base_url: str = ""
+    demo_enabled: bool = False
+    mcp_token: str = ""
+    mcp_allowed_hosts: str = ""
 
 
 settings = Settings()

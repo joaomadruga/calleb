@@ -1,18 +1,20 @@
 # Calleb
 
-Agente para navegar menus de call center e assumir a conversa quando chegar a um atendente. Código em Python/FastAPI, organizado em `src/api`, `src/agents`, `src/core` e `src/services` como no [nino-backend](https://github.com/joaomadruga/nino-backend).
+An agent that navigates call center phone menus and takes over the conversation when a human representative answers. The Python/FastAPI code uses the `src/api`, `src/agents`, `src/core`, and `src/services` layout from [nino-backend](https://github.com/joaomadruga/nino-backend).
 
-## Fluxo
+## Call flow
 
-1. `POST /calls` cria uma chamada de saída pela Twilio.
-2. Um Media Stream unidirecional entrega o áudio do atendimento ao servidor. O áudio é dividido em trechos por detecção simples de voz e transcrito por `whisper-1`.
-3. `gpt-6-luna` recebe o objetivo, o histórico e a transcrição. A saída segue JSON Schema estrito e é validada por Pydantic: `digits`, `voice`, `hangup` ou `wait`.
-4. `digits` troca temporariamente o TwiML para `<Play digits>` e reinicia o stream de escuta. `hangup` encerra a chamada. `wait` mantém a escuta.
-5. `voice` abre automaticamente `gpt-live-1.1` com o objetivo e o histórico do menu e redireciona **a mesma chamada** para um Media Stream bidirecional. O servidor converte áudio μ-law 8 kHz da Twilio para PCM 24 kHz do Live e vice-versa.
+1. `POST /calls` starts an outbound call through Twilio.
+2. A unidirectional Media Stream sends the remote audio to the server. A simple voice activity detector splits the audio into segments, which `whisper-1` transcribes.
+3. `gpt-6-luna` receives the goal, call history, and latest transcript. Its output follows a strict JSON Schema and is validated with Pydantic: `digits`, `voice`, `hangup`, or `wait`.
+4. `digits` briefly switches the TwiML to `<Play digits>` and restarts the listening stream. `hangup` ends the call. `wait` keeps listening.
+5. `voice` automatically starts `gpt-live-1.1` with the goal and menu history, then redirects **the same call** to a bidirectional Media Stream. The server converts Twilio's 8 kHz μ-law audio to 24 kHz PCM for Live and back.
 
-O Live só inicia na etapa de voz. A Twilio cobra a chamada e possivelmente recursos de Media Streams separadamente; confira os preços da sua conta. O stream é interrompido brevemente a cada envio de DTMF, pois a Twilio não aceita injeção de DTMF de saída no Media Stream bruto.
+Live starts only when speech is needed. Twilio charges for the phone call and may charge separately for Media Streams; check the pricing for your account. Sending DTMF briefly interrupts the stream because Twilio's raw Media Streams do not support outbound DTMF injection.
 
-## Configuração
+All agent prompts are in [src/agents/prompt.py](src/agents/prompt.py). Their instructions are written in English, while the voice agent is instructed to speak Brazilian Portuguese on calls.
+
+## Setup
 
 ```bash
 cp .env.example .env
@@ -20,12 +22,42 @@ uv sync
 uv run uvicorn src.api.main:app --host 0.0.0.0 --port 8000
 ```
 
-Preencha `.env` com a chave OpenAI, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, um número Twilio habilitado para voz em `TWILIO_FROM_NUMBER`, um token próprio em `CALL_CONTROL_TOKEN` e `PUBLIC_BASE_URL` com a URL HTTPS pública da API. O host precisa aceitar WebSockets `wss://` no mesmo domínio. Configure o proxy para preservar o upgrade WebSocket e o cabeçalho `X-Twilio-Signature`.
+Set the OpenAI key, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, a voice enabled Twilio number in `TWILIO_FROM_NUMBER`, your own `CALL_CONTROL_TOKEN`, and the public HTTPS API URL in `PUBLIC_BASE_URL`. The same host must accept `wss://` WebSockets. Configure your proxy to preserve the WebSocket upgrade and `X-Twilio-Signature` header.
 
-`POST /calls` recebe `{"destination":"+5511999999999","goal":"Chegar ao atendente para resolver minha solicitação"}` e devolve `call_id` e `twilio_sid`. `GET /calls/{call_id}` informa o modo e as decisões. `POST /calls/{call_id}/digits` aceita `{"digits":"1"}` para intervenção manual; `POST /calls/{call_id}/hangup` encerra a chamada. Esses endpoints exigem o token de controle no cabeçalho `Authorization: Bearer`. Os WebSockets e o callback de status verificam a assinatura Twilio.
+## Test locally without Twilio
 
-## Limites atuais
+Set `OPENAI_API_KEY` and `DEMO_ENABLED=true` in `.env`, then start the server on localhost:
 
-O estado fica em memória; rode uma única instância até adicionar armazenamento compartilhado e roteamento consistente de WebSocket. O detector de voz usa limiar fixo e pode confundir música ou ruído com fala. A pausa máxima configurada para o menu é de duas horas. Não houve teste de ponta a ponta com uma conta Twilio real; faça esse teste antes de uso com clientes.
+```bash
+uv run uvicorn src.api.main:app --host 127.0.0.1 --port 8000 --reload
+```
 
-`whisper-1` foi mantido conforme especificado, mas está depreciado e tem desligamento anunciado para 26 de fevereiro de 2027.
+Open [http://127.0.0.1:8000/demo](http://127.0.0.1:8000/demo). Enter the agent's **goal**, start a simulation, and play the phone system. You can type a menu prompt for a fast test or record one through your microphone to test Whisper. The UI shows the Luna decision and any digits it selects. When Luna decides that speech is needed, the backend starts GPT-Live with the accumulated menu context. Connect your microphone and play the human representative; the agent's voice comes through your speakers. Headphones help prevent feedback.
+
+The demo does not place a phone call or use Twilio, but it makes real OpenAI API calls and incurs their charges. Demo routes are disabled unless `DEMO_ENABLED=true`. If `CALL_CONTROL_TOKEN` is set, enter it in the UI; it is required for demo API and voice access. Without a token, those routes accept only direct localhost requests. The demo state is kept in memory.
+
+`POST /calls` accepts `{"destination":"+5511999999999","goal":"Reach a representative to resolve my request"}` and returns `call_id` and `twilio_sid`. `GET /calls/{call_id}` shows the mode and decisions. `POST /calls/{call_id}/digits` accepts `{"digits":"1"}` for manual intervention; `POST /calls/{call_id}/hangup` ends the call. These endpoints require the control token in an `Authorization: Bearer` header. The WebSockets and status callback verify Twilio signatures.
+
+## Core goal and MCP access
+
+The [Goal model](src/core/goal.py) is part of the agent core, independent of the demo UI. Every real or simulated call stores a validated goal with an `objective` and optional `context` and `success_criteria`. The menu decision prompt and Live handoff both receive this goal. REST callers can pass a plain objective string or the full object:
+
+```json
+{
+  "goal": {
+    "objective": "Reach delivery support and reschedule my order",
+    "context": "The current delivery date is Thursday",
+    "success_criteria": "A representative confirms delivery on Friday"
+  }
+}
+```
+
+Other agents can connect to the **Streamable HTTP MCP server** at `https://your-host/mcp/`. Set `MCP_TOKEN` in `.env` and configure the MCP client to send `Authorization: Bearer <MCP_TOKEN>`. The MCP endpoint refuses requests without a configured token. For a public deployment, set `PUBLIC_BASE_URL` to that HTTPS origin; additional allowed hostnames can be listed in `MCP_ALLOWED_HOSTS`, separated by commas. The server exposes structured tools: `start_call`, `get_call`, `send_digits`, `hangup_call`, `start_demo`, `submit_menu_text`, `get_demo`, and `end_demo`. Demo tools require `DEMO_ENABLED=true`. Real calls require Twilio credentials.
+
+Local agents that use stdio MCP can run `uv run python -m src.api.mcp_stdio` from this repository with the same environment configuration. Stdio relies on local process access rather than the HTTP token. Keep `.env` private and do not expose the MCP token in client configuration files committed to Git.
+
+## Current limits
+
+Call state is kept in memory. Run one instance until shared storage and consistent WebSocket routing are added. The voice activity detector uses a fixed threshold and may mistake music or noise for speech. The configured menu wait lasts up to two hours. An end to end call has not been tested with a real Twilio account; test that before using this with customers.
+
+`whisper-1` remains here as requested, but it is deprecated and scheduled to shut down on February 26, 2027.

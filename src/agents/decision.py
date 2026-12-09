@@ -2,10 +2,11 @@ import json
 from typing import Literal
 
 import httpx
-from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field, model_validator
 
+from src.agents.prompt import DECISION_PROMPT
 from src.core.config import settings
+from src.core.goal import Goal
 
 
 class Decision(BaseModel):
@@ -21,13 +22,6 @@ class Decision(BaseModel):
             raise ValueError("digits are only allowed for digits action")
         return self
 
-
-PROMPT = ChatPromptTemplate.from_messages([
-    ("system", """Você controla uma chamada de call center para cumprir o objetivo do usuário.
-Escolha exatamente uma ação: digits para apertar uma opção do menu, voice quando for necessário responder falando ou quando houver atendente humano, hangup quando a ligação terminou ou não pode avançar, wait para aguardar mais áudio.
-Use somente números claramente oferecidos na transcrição. Não invente senhas, códigos ou dados pessoais. Prefira wait se a fala estiver incompleta ou ambígua. Sua resposta deve seguir o JSON schema."""),
-    ("user", "Objetivo: {goal}\nHistórico recente: {history}\nFala mais recente: {transcript}"),
-])
 
 SCHEMA = {
     "type": "object", "properties": {
@@ -53,8 +47,8 @@ async def transcribe_audio(audio: bytes, filename: str, content_type: str) -> st
         return response.json()["text"].strip()
 
 
-async def decide(goal: str, transcript: str, history: list[str]) -> Decision:
-    messages = PROMPT.format_messages(goal=goal, transcript=transcript, history="\n".join(history[-8:]))
+async def decide(goal: Goal, transcript: str, history: list[str]) -> Decision:
+    messages = DECISION_PROMPT.format_messages(goal=goal.for_prompt(), transcript=transcript, history="\n".join(history[-8:]))
     payload = {
         "model": settings.decision_model,
         "input": [{"role": msg.type if msg.type != "human" else "user", "content": msg.content} for msg in messages],

@@ -1,21 +1,19 @@
 from pydantic import BaseModel, Field
 
+from src.agents.prompt import voice_handoff_instructions
+from src.core.goal import Goal
+
 
 class VoiceHandoffContext(BaseModel):
-    goal: str
+    goal: Goal
     menu_transcripts: list[str] = Field(default_factory=list)
     decisions: list[str] = Field(default_factory=list)
     latest_transcript: str
 
     def instructions(self) -> str:
-        history = "\n".join(self.menu_transcripts[-12:])
-        actions = "\n".join(self.decisions[-12:])
-        return (
-            "Você assumiu uma ligação de call center após um agente navegar o menu. "
-            "Continue em português brasileiro, com respostas curtas. "
-            "Não repita o menu. Não invente dados pessoais. "
-            f"Objetivo: {self.goal}\n"
-            f"Histórico do menu:\n{history}\n"
-            f"Ações tomadas:\n{actions}\n"
-            f"Última fala ouvida: {self.latest_transcript}"
+        return voice_handoff_instructions(
+            goal=self.goal.for_prompt(),
+            menu_transcripts=self.menu_transcripts,
+            decisions=self.decisions,
+            latest_transcript=self.latest_transcript,
         )

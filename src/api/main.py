@@ -2,19 +2,44 @@ import asyncio
 import base64
 import json
 import logging
+import hmac
+from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from src.agents.context import VoiceHandoffContext
 from src.agents.decision import decide, transcribe_audio
 from src.core.config import settings
+from src.core.goal import Goal
 from src.services.audio import SpeechSegmenter, mulaw_to_pcm, pcm_to_mulaw, pcm8_to_pcm24, pcm24_to_pcm8, wav8
 from src.services.twilio_calls import TwilioCall, twilio_calls
 from src.services.voice import voice_registry
+from src.api.demo import router as demo_router
+from src.api.mcp import mcp_app, mcp_server
 
 log = logging.getLogger(__name__)
-app = FastAPI(title="Calleb", version="0.2.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with mcp_server.session_manager.run():
+        yield
+
+
+app = FastAPI(title="Calleb", version="0.3.0", lifespan=lifespan)
+app.include_router(demo_router)
+
+
+@app.middleware("http")
+async def protect_mcp(request: Request, call_next):
+    if request.url.path.startswith("/mcp"):
+        expected = settings.mcp_token
+        supplied = request.headers.get("authorization", "")
+        if not expected:
+            return JSONResponse({"detail": "MCP_TOKEN is not configured"}, status_code=503)
+        if not hmac.compare_digest(supplied, f"Bearer {expected}"):
+            return JSONResponse({"detail": "Invalid MCP token"}, status_code=401)
+    return await call_next(request)
 
 
 def authorize(authorization: str = Header(default="")) -> None:
@@ -24,7 +49,7 @@ def authorize(authorization: str = Header(default="")) -> None:
 
 class StartCall(BaseModel):
     destination: str = Field(pattern=r"^\+[1-9]\d{7,14}$")
-    goal: str = Field(min_length=5, max_length=1000)
+    goal: Goal
 
 
 class Digits(BaseModel):
@@ -55,7 +80,7 @@ async def start_call(body: StartCall):
 @app.get("/calls/{call_id}", dependencies=[Depends(authorize)])
 def call_status(call_id: str):
     call = get_call(call_id)
-    return {"call_id": call.id, "twilio_sid": call.sid, "status": call.status, "mode": call.mode,
+    return {"call_id": call.id, "twilio_sid": call.sid, "goal": call.goal.model_dump(), "status": call.status, "mode": call.mode,
             "transcripts": call.transcripts, "decisions": call.decisions, "voice_session_id": call.voice_session_id}
 
 
@@ -210,3 +235,6 @@ async def voice_stream(websocket: WebSocket, call: TwilioCall) -> None:
             task.cancel()
         await session.close()
         voice_registry.sessions.pop(call.id, None)
+
+
+app.mount("/mcp", mcp_app)
