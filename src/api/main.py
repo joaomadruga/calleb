@@ -1,0 +1,212 @@
+import asyncio
+import base64
+import json
+import logging
+
+from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, Request
+from pydantic import BaseModel, Field
+
+from src.agents.context import VoiceHandoffContext
+from src.agents.decision import decide, transcribe_audio
+from src.core.config import settings
+from src.services.audio import SpeechSegmenter, mulaw_to_pcm, pcm_to_mulaw, pcm8_to_pcm24, pcm24_to_pcm8, wav8
+from src.services.twilio_calls import TwilioCall, twilio_calls
+from src.services.voice import voice_registry
+
+log = logging.getLogger(__name__)
+app = FastAPI(title="Calleb", version="0.2.0")
+
+
+def authorize(authorization: str = Header(default="")) -> None:
+    if not settings.call_control_token or authorization != f"Bearer {settings.call_control_token}":
+        raise HTTPException(401, "invalid control token")
+
+
+class StartCall(BaseModel):
+    destination: str = Field(pattern=r"^\+[1-9]\d{7,14}$")
+    goal: str = Field(min_length=5, max_length=1000)
+
+
+class Digits(BaseModel):
+    digits: str = Field(pattern=r"^[0-9*#]{1,32}$")
+
+
+def get_call(call_id: str) -> TwilioCall:
+    call = twilio_calls.calls.get(call_id)
+    if call is None:
+        raise HTTPException(404, "call not found")
+    return call
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.post("/calls", dependencies=[Depends(authorize)])
+async def start_call(body: StartCall):
+    try:
+        call = await twilio_calls.create(body.destination, body.goal)
+    except ValueError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return {"call_id": call.id, "twilio_sid": call.sid, "status": call.status}
+
+
+@app.get("/calls/{call_id}", dependencies=[Depends(authorize)])
+def call_status(call_id: str):
+    call = get_call(call_id)
+    return {"call_id": call.id, "twilio_sid": call.sid, "status": call.status, "mode": call.mode,
+            "transcripts": call.transcripts, "decisions": call.decisions, "voice_session_id": call.voice_session_id}
+
+
+@app.post("/calls/{call_id}/digits", dependencies=[Depends(authorize)])
+async def send_digits(call_id: str, body: Digits):
+    call = get_call(call_id)
+    await twilio_calls.update(call, digits=body.digits)
+    return {"status": "sent"}
+
+
+@app.post("/calls/{call_id}/hangup", dependencies=[Depends(authorize)])
+async def hangup(call_id: str):
+    call = get_call(call_id)
+    await twilio_calls.update(call, hangup=True)
+    session = voice_registry.sessions.pop(call_id, None)
+    if session:
+        await session.close()
+    return {"status": "ended"}
+
+
+@app.post("/twilio/status/{call_id}")
+async def twilio_status(call_id: str, request: Request):
+    call = twilio_calls.calls.get(call_id)
+    if call is None:
+        raise HTTPException(404, "call not found")
+    fields = dict(await request.form())
+    url = f"{settings.public_base_url.rstrip('/')}/twilio/status/{call_id}"
+    if not twilio_calls.validate_webhook(url, fields, request.headers.get("x-twilio-signature", "")):
+        raise HTTPException(403, "invalid Twilio signature")
+    if call.sid is None:
+        call.sid = fields.get("CallSid")
+    if fields.get("CallSid") != call.sid:
+        raise HTTPException(403, "call SID mismatch")
+    call.status = fields.get("CallStatus", call.status)
+    if call.status in {"completed", "failed", "busy", "no-answer", "canceled"}:
+        call.mode = "ended"
+        session = voice_registry.sessions.pop(call_id, None)
+        if session:
+            await session.close()
+    return {"ok": True}
+
+
+async def process_segment(call: TwilioCall, pcm: bytes, epoch: int) -> None:
+    async with call.lock:
+        if call.mode != "menu" or call.epoch != epoch:
+            return
+        transcript = await transcribe_audio(wav8(pcm), "segment.wav", "audio/wav")
+        if not transcript:
+            return
+        decision = await decide(call.goal, transcript, call.transcripts)
+        call.transcripts.append(transcript)
+        call.transcripts = call.transcripts[-20:]
+        call.decisions.append(f"{decision.action}: {decision.digits or decision.reason}")
+        call.decisions = call.decisions[-20:]
+        if decision.action == "digits":
+            await twilio_calls.update(call, digits=decision.digits)
+        elif decision.action == "hangup":
+            await twilio_calls.update(call, hangup=True)
+        elif decision.action == "voice":
+            context = VoiceHandoffContext(goal=call.goal, menu_transcripts=call.transcripts,
+                                          decisions=call.decisions, latest_transcript=transcript)
+            call.voice_session_id = await voice_registry.activate(call.id, context)
+            try:
+                await twilio_calls.update(call, voice=True)
+            except Exception:
+                session = voice_registry.sessions.pop(call.id, None)
+                if session:
+                    await session.close()
+                raise
+
+
+def validate_twilio_ws(websocket: WebSocket) -> bool:
+    url = twilio_calls.stream_url(websocket.path_params["call_id"], websocket.path_params["mode"])
+    return twilio_calls.validate_stream(url, websocket.headers.get("x-twilio-signature", ""))
+
+
+@app.websocket("/twilio/{mode}/{call_id}")
+async def twilio_media(websocket: WebSocket, mode: str, call_id: str):
+    call = twilio_calls.calls.get(call_id)
+    if mode not in ("menu", "voice") or call is None or not validate_twilio_ws(websocket):
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    if mode == "menu":
+        await menu_stream(websocket, call)
+    else:
+        await voice_stream(websocket, call)
+
+
+async def menu_stream(websocket: WebSocket, call: TwilioCall) -> None:
+    segmenter = SpeechSegmenter()
+    tasks: set[asyncio.Task] = set()
+    try:
+        while True:
+            message = json.loads(await websocket.receive_text())
+            if message.get("event") == "start":
+                call.sid = message["start"]["callSid"]
+                call.status = "in-progress"
+            elif message.get("event") == "media" and call.mode == "menu":
+                pcm = mulaw_to_pcm(base64.b64decode(message["media"]["payload"]))
+                segment = segmenter.add(pcm)
+                if segment:
+                    task = asyncio.create_task(process_segment(call, segment, call.epoch))
+                    tasks.add(task)
+                    task.add_done_callback(tasks.discard)
+                    task.add_done_callback(lambda t: log.error("Menu decision failed", exc_info=t.exception()) if not t.cancelled() and t.exception() else None)
+            elif message.get("event") == "stop":
+                break
+    except WebSocketDisconnect:
+        pass
+async def voice_stream(websocket: WebSocket, call: TwilioCall) -> None:
+    session = voice_registry.sessions.get(call.id)
+    if session is None or session.socket is None or call.mode != "voice":
+        await websocket.close(code=1008)
+        return
+    stream_sid: str | None = None
+    stream_ready = asyncio.Event()
+
+    async def twilio_to_live():
+        nonlocal stream_sid
+        while True:
+            message = json.loads(await websocket.receive_text())
+            if message.get("event") == "start":
+                stream_sid = message["start"]["streamSid"]
+                stream_ready.set()
+            elif message.get("event") == "media":
+                pcm = pcm8_to_pcm24(mulaw_to_pcm(base64.b64decode(message["media"]["payload"])))
+                await session.socket.send(json.dumps({"type": "session.input_audio.append", "audio": base64.b64encode(pcm).decode()}))
+            elif message.get("event") == "stop":
+                break
+
+    async def live_to_twilio():
+        await stream_ready.wait()
+        async for raw in session.socket:
+            event = json.loads(raw)
+            if event.get("type") == "session.output_audio.delta":
+                audio = pcm_to_mulaw(pcm24_to_pcm8(base64.b64decode(event["delta"])))
+                await websocket.send_json({"event": "media", "streamSid": stream_sid,
+                                           "media": {"payload": base64.b64encode(audio).decode()}})
+            elif event.get("type") == "session.closed":
+                break
+
+    tasks = [asyncio.create_task(twilio_to_live()), asyncio.create_task(live_to_twilio())]
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        for task in tasks:
+            task.cancel()
+        await session.close()
+        voice_registry.sessions.pop(call.id, None)
