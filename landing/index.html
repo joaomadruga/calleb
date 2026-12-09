@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Calleb · calls customer service so you don't have to</title>
+<meta name="description" content="Calleb is an AI agent that calls customer service for you: it cancels, negotiates, disputes and waits on hold while you get on with your day.">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="assets/icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400..800&family=Geist+Mono:wght@400..600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body class="is-locked">
+
+<!-- ============ INTRO: a call already in progress (iPhone-style in-call screen) ============ -->
+<div class="intro" id="intro" role="dialog" aria-modal="true" aria-labelledby="introTitle">
+  <div class="intro-glow" aria-hidden="true"></div>
+  <div class="ios">
+    <header class="ios-caller">
+      <p class="ios-timer" id="introTimer">00:00</p>
+      <h1 class="ios-name" id="introTitle">Worst Provider Center</h1>
+      <p class="ios-sub" id="introStatus">Customer Care · automated assistant</p>
+    </header>
+
+    <div class="ios-captions" id="captions" aria-live="polite">
+      <p class="cap cap-now">Thank you for calling Worst Provider Center. Your call is very important to us.</p>
+    </div>
+
+    <div class="ios-controls">
+      <div class="ios-grid" id="iosGrid">
+        <button class="ios-btn" id="speakerBtn" aria-pressed="false" data-keep>
+          <span class="ios-ic"><svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><path d="M3.5 9.2h3.7L12 5v14l-4.8-4.2H3.5z" fill="currentColor"/><path d="M15.5 8.6a4.6 4.6 0 0 1 0 6.8M18.2 6a8.3 8.3 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
+          <span class="ios-lbl">speaker</span>
+        </button>
+        <button class="ios-btn is-off" tabindex="-1" data-keep aria-hidden="true">
+          <span class="ios-ic"><svg viewBox="0 0 24 24" width="30" height="30"><rect x="2.5" y="6.5" width="13" height="11" rx="2.5" fill="currentColor"/><path d="M16.5 11 21.5 7.5v9L16.5 13z" fill="currentColor"/></svg></span>
+          <span class="ios-lbl">FaceTime</span>
+        </button>
+        <button class="ios-btn" id="muteBtn" aria-pressed="false" data-keep>
+          <span class="ios-ic"><svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
+          <span class="ios-lbl">mute</span>
+        </button>
+        <button class="ios-btn is-off" tabindex="-1" data-keep aria-hidden="true">
+          <span class="ios-ic"><svg viewBox="0 0 24 24" width="30" height="30"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>
+          <span class="ios-lbl">add call</span>
+        </button>
+        <button class="ios-btn ios-end" id="endBtn" aria-label="Hang up and hand the call to Calleb">
+          <span class="ios-ic"><svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><path d="M12 9.2c-3.3 0-6.3 1-8.6 2.7-.6.5-.8 1.3-.4 2l1 1.6c.4.6 1.2.9 1.9.6l2.3-.9c.6-.3 1-.9.9-1.6l-.1-1.3c1-.4 2-.5 3-.5s2 .1 3 .5l-.1 1.3c-.1.7.3 1.3.9 1.6l2.3.9c.7.3 1.5 0 1.9-.6l1-1.6c.4-.7.2-1.5-.4-2-2.3-1.7-5.3-2.7-8.6-2.7z" fill="currentColor"/></svg></span>
+          <span class="ios-lbl">end</span>
+        </button>
+        <button class="ios-btn" id="keypadBtn" aria-pressed="false" data-keep>
+          <span class="ios-ic"><svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><g fill="currentColor"><circle cx="6" cy="5" r="1.7"/><circle cx="12" cy="5" r="1.7"/><circle cx="18" cy="5" r="1.7"/><circle cx="6" cy="11" r="1.7"/><circle cx="12" cy="11" r="1.7"/><circle cx="18" cy="11" r="1.7"/><circle cx="6" cy="17" r="1.7"/><circle cx="12" cy="17" r="1.7"/><circle cx="18" cy="17" r="1.7"/><circle cx="12" cy="22" r="1.7"/></g></svg></span>
+          <span class="ios-lbl">keypad</span>
+        </button>
+      </div>
+
+      <div class="ios-keypad" id="keypad" hidden>
+        <p class="ios-digits mono" id="digits"></p>
+        <div class="ios-keys">
+          <button data-k="1" data-keep>1<small>&nbsp;</small></button><button data-k="2" data-keep>2<small>ABC</small></button><button data-k="3" data-keep>3<small>DEF</small></button>
+          <button data-k="4" data-keep>4<small>GHI</small></button><button data-k="5" data-keep>5<small>JKL</small></button><button data-k="6" data-keep>6<small>MNO</small></button>
+          <button data-k="7" data-keep>7<small>PQRS</small></button><button data-k="8" data-keep>8<small>TUV</small></button><button data-k="9" data-keep>9<small>WXYZ</small></button>
+          <button data-k="*" data-keep>*</button><button data-k="0" data-keep>0<small>+</small></button><button data-k="#" data-keep>#</button>
+        </div>
+        <div class="ios-keypad-foot">
+          <span></span>
+          <button class="ios-btn ios-end" id="endBtn2" aria-label="Hang up and hand the call to Calleb"><span class="ios-ic"><svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><path d="M12 9.2c-3.3 0-6.3 1-8.6 2.7-.6.5-.8 1.3-.4 2l1 1.6c.4.6 1.2.9 1.9.6l2.3-.9c.6-.3 1-.9.9-1.6l-.1-1.3c1-.4 2-.5 3-.5s2 .1 3 .5l-.1 1.3c-.1.7.3 1.3.9 1.6l2.3.9c.7.3 1.5 0 1.9-.6l1-1.6c.4-.7.2-1.5-.4-2-2.3-1.7-5.3-2.7-8.6-2.7z" fill="currentColor"/></svg></span></button>
+          <button class="ios-hide" id="hideKeypad" data-keep>Hide</button>
+        </div>
+      </div>
+
+      <button class="intro-hint" id="introHint" type="button">Click anywhere to be rescued</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ The character (fixed; travels between anchors) ============ -->
+<div class="char" id="char" aria-hidden="true">
+  <div class="char-shadow" id="charShadow"></div>
+  <div class="char-phys" id="charPhys"><div class="mascot-host" id="mascotHost"></div></div>
+</div>
+<div class="bubble" id="bubble" aria-live="polite"></div>
+<div class="ripple" id="ripple" aria-hidden="true"></div>
+
+<!-- ============ NAV ============ -->
+<header class="nav" id="nav">
+  <a class="logo" href="#top" aria-label="Calleb home"><span class="logo-mark" aria-hidden="true"></span>Calleb</a>
+  <nav class="nav-links" aria-label="Sections">
+    <a href="#how">How it works</a>
+    <a href="#demo">Demo</a>
+    <a href="#trust">Safety</a>
+  </nav>
+  <div class="nav-right">
+    <button class="icon-btn" id="soundBtn" aria-pressed="false" aria-label="Turn sound on">
+      <svg class="i-off" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M17 9l5 6M22 9l-5 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <svg class="i-on" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
+    <a class="btn btn-dark btn-sm" href="#cta">Get early access</a>
+  </div>
+</header>
+
+<main id="top">
+
+  <!-- ============ HERO ============ -->
+  <section class="scene hero" data-scene="hero" data-mode="idle">
+    <div class="hero-sky" aria-hidden="true"><i class="breath-glow"></i></div>
+    <div class="hero-grid" aria-hidden="true"></div>
+    <div class="hero-copy">
+      <div class="hero-heading">
+        <h1 class="hero-title" tabindex="-1">
+          <span class="rv" style="--i:1">Hold music is now</span>
+          <em class="rv" style="--i:2">someone else's problem.</em>
+        </h1>
+      </div>
+      <div class="hero-details">
+        <p class="hero-sub rv" style="--i:3">An AI agent that phones customer service for you. It cancels, negotiates, disputes and waits on hold, then tells you how it went.</p>
+        <div class="hero-ctas rv" style="--i:4">
+          <a class="btn btn-primary" href="#demo">Watch it handle a call
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 3v10M3.5 8.5 8 13l4.5-4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </a>
+          <a class="btn btn-ghost" href="#cta">Get early access</a>
+        </div>
+      </div>
+    </div>
+    <div class="hero-stage rv" aria-hidden="true">
+      <i class="hero-orbit"></i>
+      <i class="hero-orbit hero-orbit-outer"></i>
+    </div>
+    <div class="anchor hero-anchor" data-anchor></div>
+    <div class="scroll-cue rv" style="--i:6" aria-hidden="true"><span class="mono">Scroll</span><i></i></div>
+  </section>
+
+  <!-- ============ THE OLD WAY ============ -->
+  <section class="scene chaos" data-scene="chaos" id="problem">
+    <div class="sticky">
+      <div class="chaos-head">
+        <h2 class="swap" id="chaosTitle">
+          <span class="swap-a">Customer service, <em>as designed.</em></span>
+          <span class="swap-b" aria-hidden="true">Now it's <em>not your problem.</em></span>
+        </h2>
+      </div>
+      <div class="chaos-field" id="chaosField">
+        <div class="anchor chaos-anchor" data-anchor></div>
+        <div class="hc" style="--x:-30vw;--y:-15vh;--r:-3deg;--mx:-9vw;--my:-23vh"><b class="mono">IVR</b>Your call is very important to us.</div>
+        <div class="hc" style="--x:29vw;--y:-18vh;--r:2.5deg;--mx:10vw;--my:-13.5vh"><b class="mono">Hold</b>Estimated wait time: 94 minutes.</div>
+        <div class="hc" style="--x:-35vw;--y:9vh;--r:2deg;--mx:-10vw;--my:14vh"><b class="mono">Agent #4</b>Can I get your account number again?</div>
+        <div class="hc" style="--x:34vw;--y:7vh;--r:-2deg;--mx:9vw;--my:24vh"><b class="mono">Agent #4</b>Let me transfer you to the right department.</div>
+        <div class="hc hc-desk" style="--x:-22vw;--y:30vh;--r:-1.5deg"><b class="mono">IVR</b>Please listen carefully, as our menu options have changed.</div>
+        <div class="hc hc-desk" style="--x:21vw;--y:31vh;--r:3deg"><b class="mono">Agent #9</b>Before you cancel, can I offer you three free months?</div>
+        <div class="hc hc-desk" style="--x:-12vw;--y:-30vh;--r:1.5deg"><b class="mono">Hold</b>♪ The same 20 seconds of jazz, 47th loop ♪</div>
+        <div class="hc hc-desk" style="--x:13vw;--y:-34vh;--r:-2.5deg"><b class="mono">IVR</b>Sorry, I didn't catch that. Returning to the main menu.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ HOW IT WORKS ============ -->
+  <section class="scene steps" data-scene="steps" id="how">
+    <div class="sticky">
+      <div class="steps-grid">
+        <div class="steps-text">
+          <ol class="step-list" id="stepList">
+            <li class="step is-on">
+              <span class="step-n mono">01</span>
+              <h3>Tell it what you want.</h3>
+              <p>Type it, say it or forward the email. Add your limits: the price you'd accept, offers to turn down, when to check with you.</p>
+            </li>
+            <li class="step">
+              <span class="step-n mono">02</span>
+              <h3>It makes the call.</h3>
+              <p>Calleb dials, gets through the phone tree, sits through the hold music and talks to a real person. It always says it's an AI assistant.</p>
+            </li>
+            <li class="step">
+              <span class="step-n mono">03</span>
+              <h3>You get the outcome.</h3>
+              <p>A summary, the confirmation number and the full recording. If it needs a decision, it texts you a yes or no.</p>
+            </li>
+          </ol>
+          <div class="step-progress" aria-hidden="true"><i id="stepBar"></i></div>
+        </div>
+
+        <div class="steps-center"><div class="anchor steps-anchor" data-anchor></div></div>
+
+        <div class="steps-visual" id="stepVisual">
+          <!-- 01 -->
+          <div class="vcard is-on">
+            <p class="vcard-label mono">You → Calleb</p>
+            <p class="msg">Cancel my Apex Fitness membership. Turn down any freezes or discounts.</p>
+            <div class="chips">
+              <span class="chip">Decline: retention offers</span>
+              <span class="chip">Check with me before: any fee</span>
+              <span class="chip chip-soft">Deadline: today</span>
+            </div>
+            <div class="vcard-foot mono"><span>Sent 2:14 PM</span><span class="ok">Got it ✓</span></div>
+          </div>
+          <!-- 02 -->
+          <div class="vcard">
+            <div class="callrow">
+              <span class="co">A</span>
+              <div><p class="co-name">Apex Fitness</p><p class="co-num mono">1-800-555-0177</p></div>
+              <span class="pill pill-hold">On hold</span>
+            </div>
+            <p class="bigtime mono" id="v2time">00:41:12</p>
+            <div class="wave wave-dark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            <ul class="log mono">
+              <li><span>2:15</span>Pressed 4 · Membership</li>
+              <li><span>2:16</span>Said "representative" ×3</li>
+              <li><span>2:16</span>Queue position 12 → 1</li>
+            </ul>
+          </div>
+          <!-- 03 -->
+          <div class="vcard">
+            <p class="receipt-ok"><span class="check">✓</span> Membership cancelled</p>
+            <dl class="receipt">
+              <div><dt>Confirmation</dt><dd class="mono">AF-30997</dd></div>
+              <div><dt>Offers declined</dt><dd>2</dd></div>
+              <div><dt>Calleb on the phone</dt><dd>47 min</dd></div>
+              <div><dt>You on the phone</dt><dd class="hl">0 min</dd></div>
+            </dl>
+            <div class="vcard-foot mono"><span>▶ Recording · 47:12</span><span>Transcript</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ DEMO ============ -->
+  <section class="scene demo" data-scene="demo" id="demo">
+    <div class="wrap">
+      <div class="demo-head">
+        <h2>Pick a chore. <em>Watch it disappear.</em></h2>
+        <p class="lede">Simulated calls, real playbooks. Turn the sound on to hear both sides.</p>
+      </div>
+
+      <div class="seg" id="seg" role="tablist" aria-label="Pick a scenario">
+        <div class="seg-list">
+          <button role="tab" data-k="negotiate" aria-selected="true">Negotiate a bill</button>
+          <button role="tab" data-k="cancel" aria-selected="false">Cancel a subscription</button>
+          <button role="tab" data-k="ask" aria-selected="false">Ask a question</button>
+          <button role="tab" data-k="dispute" aria-selected="false">Dispute a charge</button>
+        </div>
+        <div class="seg-list seg-active" aria-hidden="true">
+          <span>Negotiate a bill</span><span>Cancel a subscription</span><span>Ask a question</span><span>Dispute a charge</span>
+        </div>
+      </div>
+
+      <div class="demo-grid">
+        <article class="call" aria-label="Simulated call">
+          <header class="call-head">
+            <span class="co" id="coLogo">N</span>
+            <div class="call-who"><p class="co-name" id="coName">Northwind Fiber</p><p class="co-num mono" id="coNum">1-800-555-0142</p></div>
+            <span class="pill" id="callPill" data-s="idle"><i></i><span id="callPillText">Ready</span></span>
+            <span class="call-time mono" id="callTime">00:00</span>
+          </header>
+          <div class="call-ask">
+            <p class="mono call-ask-label">Your request</p>
+            <p class="call-ask-text" id="askText">…</p>
+          </div>
+          <div class="transcript" id="transcript" aria-live="polite"></div>
+          <footer class="call-foot">
+            <button class="btn-quiet btn-xs" id="replayBtn">
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3 8a5 5 0 1 0 1.5-3.6M3 2.5v2.5h2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <button class="btn-quiet btn-xs" id="demoSound" aria-pressed="false">Sound off</button>
+          </footer>
+        </article>
+
+        <aside class="side">
+          <div class="agent-stage">
+            <div class="anchor demo-anchor" data-anchor></div>
+            <p class="agent-caption mono" id="agentCaption">Calleb is ready</p>
+          </div>
+
+          <div class="you" id="youCard">
+            <p class="mono you-label">Meanwhile, you</p>
+            <p class="you-now" id="youNow"><span>Reading in the sun.</span></p>
+            <div class="you-stats">
+              <div><p class="mono">Calleb on the line</p><p class="you-num" id="youAgent">0 min</p></div>
+              <div><p class="mono">You on the line</p><p class="you-num hl" id="youYou">0 min</p></div>
+            </div>
+            <div class="notif" id="notif" hidden>
+              <div class="notif-top mono"><span class="logo-mark sm"></span>Calleb<span class="notif-time">now</span></div>
+              <p class="notif-q" id="notifQ"></p>
+              <div class="notif-actions" id="notifActions"></div>
+              <div class="notif-bar"><i id="notifBar"></i></div>
+            </div>
+          </div>
+
+          <div class="result" id="result" hidden>
+            <p class="result-title"><span class="check">✓</span><span id="resTitle"></span></p>
+            <p class="result-big" id="resBig"></p>
+            <ul class="result-list" id="resList"></ul>
+            <button class="btn btn-dark btn-sm" id="nextBtn">Try the next one →</button>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ PEACE ============ -->
+  <section class="scene peace" data-scene="peace" data-mode="idle" data-eye="-">
+    <div class="breath" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div class="peace-inner">
+      <div class="anchor peace-anchor" data-anchor></div>
+      <h2 class="rv-s">Calleb calls them,<br><em>so you don't have to.</em></h2>
+      <p class="lede rv-s">Spend the afternoon on anything else. Calleb texts you when it's done, or when it needs a yes.</p>
+    </div>
+    <div class="marquee" aria-label="Recently handled calls">
+      <div class="marquee-track">
+        <span class="rc">✓ Northwind Fiber · bill lowered $30/mo</span>
+        <span class="rc">✓ Apex Fitness · membership cancelled</span>
+        <span class="rc">✓ Meridian Airlines · cello seat held</span>
+        <span class="rc">✓ Halcyon Bank · $214 credited</span>
+        <span class="rc">✓ Brightline Mobile · roaming fee waived</span>
+        <span class="rc">✓ City Water · payment plan set up</span>
+        <span class="rc">✓ StreamMax · refund for the outage</span>
+        <span class="rc">✓ Dr. Okafor's office · moved to Tuesday</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ TRUST ============ -->
+  <section class="scene trust" data-scene="trust" data-mode="wait" id="trust">
+    <div class="wrap">
+      <div class="trust-head">
+        <div class="anchor trust-anchor" data-anchor></div>
+        <div>
+          <h2>It works for you. <em>Only you.</em></h2>
+        </div>
+      </div>
+      <div class="trust-grid">
+        <article class="tcard rv-s"><h3>Never agrees without you</h3><p>Before it dials, you set the price you'd take and the offers to refuse. Anything outside those limits comes back to you as a yes or no.</p></article>
+        <article class="tcard rv-s"><h3>Honest on every call</h3><p>It introduces itself as an AI assistant calling for you, and never pretends to be you.</p></article>
+        <article class="tcard rv-s"><h3>Everything on the record</h3><p>Every call gets a recording, a transcript and a one-line summary, so you can see exactly what was said.</p></article>
+        <article class="tcard rv-s"><h3>Your details, locked</h3><p>Account numbers and PINs only go to the company you asked it to call, and only on that call.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ CTA ============ -->
+  <section class="scene cta" data-scene="cta" data-mode="idle" id="cta">
+    <div class="wrap cta-inner">
+      <div class="anchor cta-anchor" data-anchor></div>
+      <h2>Hand off your <em>next call.</em></h2>
+      <p class="lede">Calleb is a concept. Tell us the call you'd hand off first and we'll let you know when it can make it.</p>
+      <form class="handoff" id="handoff" autocomplete="off">
+        <label class="sr-only" for="handoffInput">What should Calleb handle?</label>
+        <input id="handoffInput" type="text" placeholder="Cancel my gym membership…">
+        <button class="btn btn-primary" type="submit" id="handoffBtn"><span class="btn-swap" id="handoffLabel">Hand it off</span></button>
+      </form>
+      <p class="fine mono">All calls on this page are simulated.</p>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <span class="logo"><span class="logo-mark" aria-hidden="true"></span>Calleb</span>
+  <span class="mono">A working title for a calmer phone line · 2026</span>
+</footer>
+
+<script src="js/audio.js"></script>
+<script src="js/mascot.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
