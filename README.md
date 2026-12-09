@@ -40,14 +40,15 @@ The demo does not place a phone call or use Twilio, but it makes real OpenAI API
 
 ## Core goal and MCP access
 
-The [Goal model](src/core/goal.py) is part of the agent core, independent of the demo UI. Every real or simulated call stores a validated goal with an `objective` and optional `context` and `success_criteria`. The menu decision prompt and Live handoff both receive this goal. REST callers can pass a plain objective string or the full object:
+The [Goal model](src/core/goal.py) is part of the agent core, independent of the demo UI. Every real or simulated call stores a validated goal with an `objective`, optional `context` and `success_criteria`, and a `reach_human` flag that defaults to `true`. The menu decision prompt and Live handoff both receive this goal. When `reach_human` is enabled, a clearly announced representative key takes priority over product categories. REST callers can pass a plain objective string or the full object:
 
 ```json
 {
   "goal": {
     "objective": "Reach delivery support and reschedule my order",
     "context": "The current delivery date is Thursday",
-    "success_criteria": "A representative confirms delivery on Friday"
+    "success_criteria": "A representative confirms delivery on Friday",
+    "reach_human": true
   }
 }
 ```

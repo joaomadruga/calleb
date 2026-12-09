@@ -4,6 +4,7 @@ from src.api.main import app
 from src.core.config import settings
 from src.core.goal import Goal
 from src.agents.context import VoiceHandoffContext
+from src.agents.prompt import DECISION_PROMPT
 
 
 META = {
@@ -30,6 +31,10 @@ def test_goal_is_a_core_model():
     handoff = VoiceHandoffContext(goal=goal, latest_transcript="Hello", menu_transcripts=["Press 1"], decisions=["digits: 1"])
     assert "Order 123" in handoff.instructions()
     assert "Speak to a person" in handoff.instructions()
+    assert "reach a human representative" in goal.for_prompt()
+    assert "direct option for a representative" in DECISION_PROMPT.format_messages(
+        goal=goal.for_prompt(), history="", transcript="Press 4 for an agent"
+    )[0].content
 
 
 def test_mcp_auth_listing_and_structured_demo_goal(monkeypatch):

@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 from twilio.request_validator import RequestValidator
 
-from src.agents.decision import Decision
+from src.agents.decision import Decision, apply_navigation_policy, human_shortcut
+from src.core.goal import Goal
 from src.core.config import settings
 from src.services.audio import SpeechSegmenter, mulaw_to_pcm, pcm_to_mulaw, pcm8_to_pcm24, pcm24_to_pcm8
 from src.services.twilio_calls import twilio_calls
@@ -51,3 +52,17 @@ def test_twilio_stream_signature(monkeypatch):
     signature = RequestValidator("test-secret").compute_signature(url, {})
     assert twilio_calls.validate_stream(url, signature)
     assert not twilio_calls.validate_stream(url, "invalid")
+
+
+def test_representative_shortcut_beats_product_category():
+    goal = Goal(objective="Cancel my shampoo order at Mercado Livre")
+    transcript = (
+        "Para cancelar produtos de cabelo, digite 1. "
+        "Para cancelar produtos médicos, digite 2. "
+        "Para cancelar eletrônico, digite 3. "
+        "Para falar com um atendente imediatamente, digite 4."
+    )
+    assert human_shortcut(transcript) == "4"
+    model_choice = Decision(action="digits", digits="1", reason="Shampoo is a hair product")
+    assert apply_navigation_policy(goal, transcript, model_choice).digits == "4"
+    assert apply_navigation_policy(Goal(objective="Use self-service cancellation", reach_human=False), transcript, model_choice).digits == "1"

@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Literal
 
 import httpx
@@ -30,6 +31,37 @@ SCHEMA = {
         "reason": {"type": "string"},
     }, "required": ["action", "digits", "reason"], "additionalProperties": False,
 }
+
+HUMAN_TERMS = re.compile(r"\b(?:atendente|representante|operador|humano|human representative|human agent|live agent|person)\b", re.IGNORECASE)
+KEYPRESS = re.compile(
+    r"\b(?:digite|tecle|aperte|pressione|escolha|press|dial|choose)\s*(?:(?:o|a)\s*)?(?:n[uú]mero|op[cç][aã]o|option|number)?\s*([0-9])\b",
+    re.IGNORECASE,
+)
+NEGATION = re.compile(r"\b(?:n[aã]o|not|never)\b", re.IGNORECASE)
+
+
+def human_shortcut(transcript: str) -> str | None:
+    """Find a clearly announced representative key in a single menu sentence."""
+    for sentence in re.split(r"[.!?;\n]+", transcript):
+        humans = list(HUMAN_TERMS.finditer(sentence))
+        if not humans or NEGATION.search(sentence):
+            continue
+        keys = list(KEYPRESS.finditer(sentence))
+        if not keys:
+            continue
+        candidate = min(keys, key=lambda key: min(abs(key.start() - human.start()) for human in humans))
+        distance = min(abs(candidate.start() - human.start()) for human in humans)
+        if distance <= 90:
+            return candidate.group(1)
+    return None
+
+
+def apply_navigation_policy(goal: Goal, transcript: str, decision: Decision) -> Decision:
+    if goal.reach_human:
+        digit = human_shortcut(transcript)
+        if digit and (decision.action != "digits" or decision.digits != digit):
+            return Decision(action="digits", digits=digit, reason="Direct option to reach a human representative")
+    return decision
 
 
 async def transcribe_audio(audio: bytes, filename: str, content_type: str) -> str:
@@ -65,4 +97,4 @@ async def decide(goal: Goal, transcript: str, history: list[str]) -> Decision:
         data = response.json()
     content = next(part["text"] for item in data["output"] for part in item.get("content", []) if part.get("type") == "output_text")
     decision = Decision.model_validate(json.loads(content))
-    return decision
+    return apply_navigation_policy(goal, transcript, decision)

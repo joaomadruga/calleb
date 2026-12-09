@@ -67,7 +67,7 @@ $('start').addEventListener('click', () => run(async () => {
   if (goal.length < 5) throw new Error('Enter a goal with at least 5 characters.');
   state.token = $('token').value.trim();
   if (state.call && state.call.mode !== 'ended') await endCall();
-  const goalSpec = {objective: goal, context: $('goal-context').value.trim(), success_criteria: $('goal-success').value.trim()};
+  const goalSpec = {objective: goal, context: $('goal-context').value.trim(), success_criteria: $('goal-success').value.trim(), reach_human: $('reach-human').checked};
   const call = await request('/demo/calls', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({goal: goalSpec})});
   state.call = call;
   $('session-label').textContent = `Session ${call.call_id.slice(0, 8)}`;
