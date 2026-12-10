@@ -1,13 +1,15 @@
 import json
+import logging
 import re
 from typing import Literal
 
-import httpx
 from pydantic import BaseModel, Field, model_validator
 
+from src import providers
 from src.agents.prompt import DECISION_PROMPT
-from src.core.config import settings
 from src.core.goal import Goal
+
+log = logging.getLogger(__name__)
 
 
 class Decision(BaseModel):
@@ -61,40 +63,48 @@ def apply_navigation_policy(goal: Goal, transcript: str, decision: Decision) -> 
         digit = human_shortcut(transcript)
         if digit and (decision.action != "digits" or decision.digits != digit):
             return Decision(action="digits", digits=digit, reason="Direct option to reach a human representative")
+    if decision.action == "digits" and not offered(decision.digits, transcript):
+        # Small models sometimes repeat a key from the history; only press keys this speech offers.
+        return Decision(action="wait", reason=f"Key {decision.digits} is not offered in the latest speech")
     return decision
 
 
+def offered(digits: str, transcript: str) -> bool:
+    spoken = set(re.findall(r"[0-9*#]", transcript))
+    spoken |= {str(index) for index, word in enumerate(NUMBER_WORDS) if re.search(rf"\b{word}\b", transcript, re.IGNORECASE)}
+    if re.search(r"\b(?:asterisco|estrela)\b", transcript, re.IGNORECASE):
+        spoken.add("*")
+    if re.search(r"\b(?:sustenido|cerquilha|jogo da velha|tralha)\b", transcript, re.IGNORECASE):
+        spoken.add("#")
+    return all(key in spoken for key in digits)
+
+
+NUMBER_WORDS = ["zero", "um", "dois", "tr[eê]s", "quatro", "cinco", "seis", "sete", "oito", "nove"]
+
+
+def normalize_decision(data):
+    """Fill fields that small local models omit when the server does not enforce the schema."""
+    if not isinstance(data, dict):
+        return data
+    data = dict(data)
+    action = data.get("action")
+    digits = str(data.get("digits") or "").strip()
+    data["digits"] = digits if action == "digits" else ""
+    data["reason"] = str(data.get("reason") or "")[:240]
+    return data
+
+
 async def transcribe_audio(audio: bytes, filename: str, content_type: str) -> str:
-    if not audio or len(audio) > 25_000_000:
-        raise ValueError("audio must contain 1 to 25 MB")
-    headers = {"Authorization": f"Bearer {settings.openai_api_key}"}
-    async with httpx.AsyncClient(timeout=60) as client:
-        response = await client.post(
-            "https://api.openai.com/v1/audio/transcriptions",
-            headers=headers,
-            data={"model": settings.transcription_model, "language": "pt"},
-            files={"file": (filename, audio, content_type)},
-        )
-        response.raise_for_status()
-        return response.json()["text"].strip()
+    return await providers.transcribe(audio, filename, content_type)
 
 
 async def decide(goal: Goal, transcript: str, history: list[str]) -> Decision:
     messages = DECISION_PROMPT.format_messages(goal=goal.for_prompt(), transcript=transcript, history="\n".join(history[-8:]))
-    payload = {
-        "model": settings.decision_model,
-        "input": [{"role": msg.type if msg.type != "human" else "user", "content": msg.content} for msg in messages],
-        "reasoning": {"effort": "none"},
-        "text": {"format": {"type": "json_schema", "name": "call_decision", "schema": SCHEMA, "strict": True}},
-    }
-    async with httpx.AsyncClient(timeout=30) as client:
-        response = await client.post(
-            "https://api.openai.com/v1/responses",
-            headers={"Authorization": f"Bearer {settings.openai_api_key}"},
-            json=payload,
-        )
-        response.raise_for_status()
-        data = response.json()
-    content = next(part["text"] for item in data["output"] for part in item.get("content", []) if part.get("type") == "output_text")
-    decision = Decision.model_validate(json.loads(content))
+    payload = [{"role": msg.type if msg.type != "human" else "user", "content": msg.content} for msg in messages]
+    raw = await providers.complete_json(payload, SCHEMA, "call_decision")
+    try:
+        decision = Decision.model_validate(normalize_decision(json.loads(raw)))
+    except ValueError:
+        log.warning("Invalid decision output, waiting instead: %.200s", raw)
+        decision = Decision(action="wait", reason="The model output was not a valid decision")
     return apply_navigation_policy(goal, transcript, decision)

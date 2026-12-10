@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local model files (Piper voices)
+models/
+
+# Fine-tuning: downloaded third-party data and generated splits
+data/finetune/external/
+data/finetune/mlx/
+data/finetune/all.json

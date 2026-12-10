@@ -13,17 +13,36 @@ from src.agents.context import VoiceHandoffContext
 from src.agents.decision import decide, transcribe_audio
 from src.core.config import settings
 from src.core.goal import Goal
-from src.services.audio import SpeechSegmenter, mulaw_to_pcm, pcm_to_mulaw, pcm8_to_pcm24, pcm24_to_pcm8, wav8
+from src.services.audio import SpeechSegmenter, mulaw_to_pcm, pcm_to_mulaw, wav8
+from src.services import telephony
+from src.services.sip_calls import sip_calls
 from src.services.twilio_calls import TwilioCall, twilio_calls
 from src.services.voice import voice_registry
 from src.api.demo import router as demo_router
 from src.api.mcp import mcp_app, mcp_server
 
 log = logging.getLogger(__name__)
+async def warm_up_local_models() -> None:
+    """Load local models at startup so the first call does not pay for it."""
+    try:
+        if settings.stt_provider == "local":
+            from src.providers.local import whisper
+            await asyncio.to_thread(whisper.warm_up)
+        if settings.voice_provider == "local":
+            from src.providers.local import piper
+            await piper.synthesize("Olá.")
+        log.info("Local models ready")
+    except Exception:
+        log.exception("Could not warm up local models")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    warm = asyncio.create_task(warm_up_local_models())
     async with mcp_server.session_manager.run():
         yield
+    warm.cancel()
+    await sip_calls.shutdown()
 
 
 app = FastAPI(title="Calleb", version="0.3.0", lifespan=lifespan)
@@ -48,7 +67,7 @@ def authorize(authorization: str = Header(default="")) -> None:
 
 
 class StartCall(BaseModel):
-    destination: str = Field(pattern=r"^\+[1-9]\d{7,14}$")
+    destination: str = Field(min_length=1, max_length=40, description="E.164 number (Twilio) or SIP extension (sip)")
     goal: Goal
 
 
@@ -56,8 +75,8 @@ class Digits(BaseModel):
     digits: str = Field(pattern=r"^[0-9*#]{1,32}$")
 
 
-def get_call(call_id: str) -> TwilioCall:
-    call = twilio_calls.calls.get(call_id)
+def get_call(call_id: str):
+    call = telephony.find(call_id)
     if call is None:
         raise HTTPException(404, "call not found")
     return call
@@ -71,33 +90,26 @@ def health():
 @app.post("/calls", dependencies=[Depends(authorize)])
 async def start_call(body: StartCall):
     try:
-        call = await twilio_calls.create(body.destination, body.goal)
+        call = await telephony.start_call(body.destination, body.goal)
     except ValueError as exc:
-        raise HTTPException(503, str(exc)) from exc
-    return {"call_id": call.id, "twilio_sid": call.sid, "status": call.status}
+        raise HTTPException(503 if "required" in str(exc) or "reach" in str(exc) else 422, str(exc)) from exc
+    return telephony.view(call)
 
 
 @app.get("/calls/{call_id}", dependencies=[Depends(authorize)])
 def call_status(call_id: str):
-    call = get_call(call_id)
-    return {"call_id": call.id, "twilio_sid": call.sid, "goal": call.goal.model_dump(), "status": call.status, "mode": call.mode,
-            "transcripts": call.transcripts, "decisions": call.decisions, "voice_session_id": call.voice_session_id}
+    return telephony.view(get_call(call_id))
 
 
 @app.post("/calls/{call_id}/digits", dependencies=[Depends(authorize)])
 async def send_digits(call_id: str, body: Digits):
-    call = get_call(call_id)
-    await twilio_calls.update(call, digits=body.digits)
+    await telephony.send_digits(get_call(call_id), body.digits)
     return {"status": "sent"}
 
 
 @app.post("/calls/{call_id}/hangup", dependencies=[Depends(authorize)])
 async def hangup(call_id: str):
-    call = get_call(call_id)
-    await twilio_calls.update(call, hangup=True)
-    session = voice_registry.sessions.pop(call_id, None)
-    if session:
-        await session.close()
+    await telephony.hangup(get_call(call_id))
     return {"status": "ended"}
 
 
@@ -117,9 +129,7 @@ async def twilio_status(call_id: str, request: Request):
     call.status = fields.get("CallStatus", call.status)
     if call.status in {"completed", "failed", "busy", "no-answer", "canceled"}:
         call.mode = "ended"
-        session = voice_registry.sessions.pop(call_id, None)
-        if session:
-            await session.close()
+        await voice_registry.close(call_id)
     return {"ok": True}
 
 
@@ -142,13 +152,12 @@ async def process_segment(call: TwilioCall, pcm: bytes, epoch: int) -> None:
         elif decision.action == "voice":
             context = VoiceHandoffContext(goal=call.goal, menu_transcripts=call.transcripts,
                                           decisions=call.decisions, latest_transcript=transcript)
-            call.voice_session_id = await voice_registry.activate(call.id, context)
+            call.voice_session_id = await voice_registry.activate(
+                call.id, context, on_event=lambda role, text: call.conversation.append(f"{role}: {text}"))
             try:
                 await twilio_calls.update(call, voice=True)
             except Exception:
-                session = voice_registry.sessions.pop(call.id, None)
-                if session:
-                    await session.close()
+                await voice_registry.close(call.id)
                 raise
 
 
@@ -193,13 +202,13 @@ async def menu_stream(websocket: WebSocket, call: TwilioCall) -> None:
         pass
 async def voice_stream(websocket: WebSocket, call: TwilioCall) -> None:
     session = voice_registry.sessions.get(call.id)
-    if session is None or session.socket is None or call.mode != "voice":
+    if session is None or not session.ready or call.mode != "voice":
         await websocket.close(code=1008)
         return
     stream_sid: str | None = None
     stream_ready = asyncio.Event()
 
-    async def twilio_to_live():
+    async def twilio_to_agent():
         nonlocal stream_sid
         while True:
             message = json.loads(await websocket.receive_text())
@@ -207,23 +216,17 @@ async def voice_stream(websocket: WebSocket, call: TwilioCall) -> None:
                 stream_sid = message["start"]["streamSid"]
                 stream_ready.set()
             elif message.get("event") == "media":
-                pcm = pcm8_to_pcm24(mulaw_to_pcm(base64.b64decode(message["media"]["payload"])))
-                await session.socket.send(json.dumps({"type": "session.input_audio.append", "audio": base64.b64encode(pcm).decode()}))
+                await session.send_audio(mulaw_to_pcm(base64.b64decode(message["media"]["payload"])), 8000)
             elif message.get("event") == "stop":
                 break
 
-    async def live_to_twilio():
+    async def agent_to_twilio():
         await stream_ready.wait()
-        async for raw in session.socket:
-            event = json.loads(raw)
-            if event.get("type") == "session.output_audio.delta":
-                audio = pcm_to_mulaw(pcm24_to_pcm8(base64.b64decode(event["delta"])))
-                await websocket.send_json({"event": "media", "streamSid": stream_sid,
-                                           "media": {"payload": base64.b64encode(audio).decode()}})
-            elif event.get("type") == "session.closed":
-                break
+        async for pcm in session.audio(8000):
+            await websocket.send_json({"event": "media", "streamSid": stream_sid,
+                                       "media": {"payload": base64.b64encode(pcm_to_mulaw(pcm)).decode()}})
 
-    tasks = [asyncio.create_task(twilio_to_live()), asyncio.create_task(live_to_twilio())]
+    tasks = [asyncio.create_task(twilio_to_agent()), asyncio.create_task(agent_to_twilio())]
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
@@ -233,8 +236,7 @@ async def voice_stream(websocket: WebSocket, call: TwilioCall) -> None:
     finally:
         for task in tasks:
             task.cancel()
-        await session.close()
-        voice_registry.sessions.pop(call.id, None)
+        await voice_registry.close(call.id)
 
 
 app.mount("/mcp", mcp_app)

@@ -32,7 +32,7 @@ def test_demo_handoff_passes_goal_and_history(monkeypatch):
         captured["decision_input"] = (goal, transcript, list(history))
         return Decision(action="voice", digits="", reason="A human representative answered")
 
-    async def fake_activate(call_id, context):
+    async def fake_activate(call_id, context, on_event=None):
         captured["handoff"] = context
         return "live_test"
 

@@ -35,6 +35,11 @@
           <label class="field-label token-label" for="token">CONTROL TOKEN · IF CONFIGURED</label>
           <input id="token" type="password" autocomplete="off" placeholder="Enter CALL_CONTROL_TOKEN if set">
           <div class="setup-actions"><button class="button primary" id="start">Start simulation <span aria-hidden="true">↗</span></button><span class="session-label" id="session-label">No active session</span></div>
+          <div class="section-label phone-label">REAL CALL · YOUR PHONE IS THE CALL CENTER</div>
+          <p class="panel-intro">Calleb calls this destination with the goal above. Answer on your softphone and play the phone menu and the representative.</p>
+          <label class="field-label" for="destination">DESTINATION · SIP EXTENSION OR E.164</label>
+          <input id="destination" type="text" maxlength="40" value="1001" autocomplete="off">
+          <div class="setup-actions"><button class="button secondary" id="start-phone">Call my phone <span aria-hidden="true">☎</span></button><span class="session-label" id="phone-providers"></span></div>
         </section>
 
         <section class="panel call-panel" aria-labelledby="call-title">
@@ -70,7 +75,7 @@
         </section>
       </div>
     </main>
-    <footer><span>Calleb call lab</span><span>Whisper → GPT-6 Luna → GPT-Live</span></footer>
+    <footer><span>Calleb call lab</span><span>Speech → decision → voice</span></footer>
   </div>
   <script src="/demo/app.js" defer></script>
 </body>

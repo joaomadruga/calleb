@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const state = {call: null, busy: false, recorder: null, recordStream: null, chunks: [], socket: null, micStream: null, micContext: null, micNode: null, playContext: null, playAt: 0, token: ''};
+const state = {phone: null, phoneTimer: null, seen: {}, call: null, busy: false, recorder: null, recordStream: null, chunks: [], socket: null, micStream: null, micContext: null, micNode: null, playContext: null, playAt: 0, token: ''};
 
 function setStatus(message, error = false) {
   $('api-status').textContent = message;
@@ -63,16 +63,16 @@ async function run(action) {
 }
 
 $('start').addEventListener('click', () => run(async () => {
-  const goal = $('goal').value.trim();
-  if (goal.length < 5) throw new Error('Enter a goal with at least 5 characters.');
+  const spec = goalSpec();
+  const goal = spec.objective;
   state.token = $('token').value.trim();
+  if (state.phone) await hangupPhone();
   if (state.call && state.call.mode !== 'ended') await endCall();
-  const goalSpec = {objective: goal, context: $('goal-context').value.trim(), success_criteria: $('goal-success').value.trim(), reach_human: $('reach-human').checked};
-  const call = await request('/demo/calls', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({goal: goalSpec})});
+  const call = await request('/demo/calls', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({goal: spec})});
   state.call = call;
   $('session-label').textContent = `Session ${call.call_id.slice(0, 8)}`;
   setMode('menu');
-  addEvent('system', 'GOAL SET', goal, goalSpec.success_criteria || goalSpec.context);
+  addEvent('system', 'GOAL SET', goal, spec.success_criteria || spec.context);
   setStatus('Simulation started');
 }));
 
@@ -207,7 +207,71 @@ function stopVoiceAudio() {
   $('voice-status').textContent = 'Microphone disconnected';
 }
 
+function goalSpec() {
+  const goal = $('goal').value.trim();
+  if (goal.length < 5) throw new Error('Enter a goal with at least 5 characters.');
+  return {objective: goal, context: $('goal-context').value.trim(), success_criteria: $('goal-success').value.trim(), reach_human: $('reach-human').checked};
+}
+
+function reportNew(call) {
+  const groups = [
+    ['transcripts', 'caller', 'HEARD ON THE CALL'],
+    ['decisions', 'agent', 'CALLEB DECISION'],
+    ['conversation', 'voice', 'VOICE CONVERSATION'],
+  ];
+  for (const [key, kind, title] of groups) {
+    const items = call[key] || [];
+    for (const item of items.slice(state.seen[key] || 0)) addEvent(kind, title, item);
+    state.seen[key] = items.length;
+  }
+}
+
+async function pollPhone() {
+  if (!state.phone) return;
+  try {
+    const call = await request(`/demo/phone-calls/${state.phone.call_id}`);
+    state.phone = call;
+    reportNew(call);
+    $('mode-pill').textContent = `${call.status} · ${call.mode}`.toUpperCase();
+    $('call-state').textContent = call.mode === 'voice' ? 'Talking to the representative' : call.mode === 'ended' ? 'Call complete' : 'Navigating the phone menu';
+    $('call-substate').textContent = `Phone call ${call.call_id.slice(0, 8)} via ${call.provider} · ${call.status}`;
+    if (call.mode === 'ended') stopPhonePolling('Phone call ended');
+  } catch (error) { setStatus(error.message, true); }
+}
+
+function stopPhonePolling(message) {
+  clearInterval(state.phoneTimer);
+  state.phoneTimer = null;
+  $('end').disabled = true;
+  addEvent('system', 'CALL ENDED', message);
+  setStatus(message);
+  state.phone = null;
+}
+
+$('start-phone').addEventListener('click', () => run(async () => {
+  const goal = goalSpec();
+  state.token = $('token').value.trim();
+  if (state.call && state.call.mode !== 'ended') await endCall();
+  const call = await request('/demo/phone-calls', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({goal, destination: $('destination').value.trim()})});
+  state.phone = call;
+  state.seen = {};
+  $('menu-controls').classList.add('hidden');
+  $('voice-controls').classList.add('hidden');
+  $('end').disabled = false;
+  $('session-label').textContent = `Call ${call.call_id.slice(0, 8)}`;
+  addEvent('system', 'CALLING', `Ringing ${call.destination}. Answer on your phone.`, goal.objective);
+  setStatus('Ringing your phone…');
+  state.phoneTimer = setInterval(pollPhone, 1000);
+}));
+
+async function hangupPhone() {
+  const callId = state.phone.call_id;
+  await request(`/demo/phone-calls/${callId}/hangup`, {method: 'POST'});
+  await pollPhone();
+}
+
 async function endCall() {
+  if (state.phone) return hangupPhone();
   if (!state.call || state.call.mode === 'ended') return;
   const callId = state.call.call_id;
   if (state.socket) { state.socket.close(); state.socket = null; }
@@ -219,5 +283,8 @@ async function endCall() {
 }
 
 $('end').addEventListener('click', () => run(endCall));
+request('/demo/phone-calls/config').then(config => {
+  $('phone-providers').textContent = `${config.telephony} · stt ${config.stt} · llm ${config.llm} · voice ${config.voice}`;
+}).catch(() => {});
 $('clear-log').addEventListener('click', () => { $('timeline').replaceChildren(); $('activity-empty').classList.remove('hidden'); });
 setMode('idle');

@@ -1,0 +1,17 @@
+# Local SIP for Calleb tests. Run ./setup.sh first: it writes generated/*.conf from .env.
+services:
+  asterisk:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "5060:5060/udp"            # softphones on the LAN register here
+      - "10000-10049:10000-10049/udp"  # RTP to and from the softphone
+      - "127.0.0.1:8088:8088"      # ARI, only for Calleb on this Mac
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./generated/pjsip.conf:/etc/asterisk/pjsip.conf:ro
+      - ./generated/ari.conf:/etc/asterisk/ari.conf:ro
+      - ./templates/http.conf:/etc/asterisk/http.conf:ro
+      - ./templates/rtp.conf:/etc/asterisk/rtp.conf:ro
+      - ./templates/extensions.conf:/etc/asterisk/extensions.conf:ro

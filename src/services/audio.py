@@ -1,5 +1,6 @@
 import io
 import wave
+from math import gcd
 
 import numpy as np
 from scipy.signal import resample_poly
@@ -35,6 +36,34 @@ def pcm24_to_pcm8(payload: bytes) -> bytes:
     return resample_poly(samples, 1, 3).astype("<i2").tobytes()
 
 
+def resample_pcm(payload: bytes, source_rate: int, target_rate: int) -> bytes:
+    if source_rate == target_rate or not payload:
+        return payload
+    divisor = gcd(source_rate, target_rate)
+    samples = np.frombuffer(payload, dtype="<i2").astype(np.float32)
+    resampled = resample_poly(samples, target_rate // divisor, source_rate // divisor)
+    return np.clip(resampled, -32768, 32767).astype("<i2").tobytes()
+
+
+def rms(payload: bytes) -> float:
+    samples = np.frombuffer(payload, dtype="<i2").astype(np.float32)
+    return float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
+
+
+def read_wav(payload: bytes) -> tuple[bytes, int]:
+    """Return mono PCM16 and its sample rate from a WAV file."""
+    with wave.open(io.BytesIO(payload), "rb") as wav:
+        if wav.getsampwidth() != 2:
+            raise ValueError("Only 16-bit WAV audio is supported")
+        frames = wav.readframes(wav.getnframes())
+        channels = wav.getnchannels()
+        rate = wav.getframerate()
+    if channels > 1:
+        samples = np.frombuffer(frames, dtype="<i2").reshape(-1, channels).mean(axis=1)
+        frames = samples.astype("<i2").tobytes()
+    return frames, rate
+
+
 def wav8(payload: bytes) -> bytes:
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as wav:
@@ -46,18 +75,27 @@ def wav8(payload: bytes) -> bytes:
 
 
 class SpeechSegmenter:
-    def __init__(self):
+    """Energy-based segmentation of 8 kHz PCM16 into utterances."""
+
+    def __init__(self, end_silence_ms: int = 800, min_speech_ms: int = 300, threshold: float = 500.0):
         self.frames = bytearray()
         self.silence_ms = 0
         self.speech_ms = 0
+        self.end_silence_ms = end_silence_ms
+        self.min_speech_ms = min_speech_ms
+        self.threshold = threshold
+
+    def reset(self) -> None:
+        self.frames.clear()
+        self.speech_ms = 0
+        self.silence_ms = 0
 
     def add(self, pcm: bytes) -> bytes | None:
         if not pcm:
             return None
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
         duration_ms = len(samples) / 8
-        rms = float(np.sqrt(np.mean(samples * samples)))
-        active = rms > 500
+        active = float(np.sqrt(np.mean(samples * samples))) > self.threshold
         if active:
             self.speech_ms += duration_ms
             self.silence_ms = 0
@@ -65,10 +103,8 @@ class SpeechSegmenter:
             self.silence_ms += duration_ms
         if self.speech_ms or active:
             self.frames.extend(pcm)
-        if (self.speech_ms >= 300 and self.silence_ms >= 800) or len(self.frames) >= 8 * 16000:
+        if (self.speech_ms >= self.min_speech_ms and self.silence_ms >= self.end_silence_ms) or len(self.frames) >= 8 * 16000:
             segment = bytes(self.frames)
-            self.frames.clear()
-            self.speech_ms = 0
-            self.silence_ms = 0
+            self.reset()
             return segment
         return None

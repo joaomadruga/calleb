@@ -7,9 +7,11 @@ from fastapi import APIRouter, File, Form, Header, HTTPException, Request, Uploa
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from src import providers
 from src.agents.decision import transcribe_audio
 from src.core.config import settings
 from src.core.goal import Goal
+from src.services import telephony
 from src.services.demo_calls import demo_calls
 from src.services.voice import voice_registry
 
@@ -41,6 +43,11 @@ class StartDemo(BaseModel):
     goal: Goal
 
 
+class StartPhoneCall(BaseModel):
+    goal: Goal
+    destination: str = Field(min_length=1, max_length=40)
+
+
 @router.get("")
 def index(request: Request):
     if not settings.demo_enabled:
@@ -65,8 +72,9 @@ def js(request: Request):
 @router.post("/calls")
 def start(request: Request, body: StartDemo, authorization: str = Header(default="")):
     require_demo(request, authorization)
-    if not settings.openai_api_key:
-        raise HTTPException(503, "OPENAI_API_KEY is required")
+    missing = [name for name in providers.missing_requirements() if name == "OPENAI_API_KEY"]
+    if missing:
+        raise HTTPException(503, f"{missing[0]} is required")
     return demo_calls.create(body.goal).snapshot()
 
 
@@ -121,7 +129,7 @@ async def voice(websocket: WebSocket, call_id: str):
     host = websocket.client.host if websocket.client else None
     call = demo_calls.calls.get(call_id)
     session = voice_registry.sessions.get(call_id)
-    if not allowed(host, websocket.url.hostname, f"Bearer {token}") or call is None or call.mode != "voice" or session is None or session.socket is None:
+    if not allowed(host, websocket.url.hostname, f"Bearer {token}") or call is None or call.mode != "voice" or session is None or not session.ready:
         await websocket.close(code=1008)
         return
     await websocket.accept(subprotocol="calleb" if protocols[0] == "calleb" else None)
@@ -131,15 +139,11 @@ async def voice(websocket: WebSocket, call_id: str):
             pcm = await websocket.receive_bytes()
             if len(pcm) % 2:
                 raise ValueError("Expected PCM16 audio")
-            await session.socket.send(json.dumps({"type": "session.input_audio.append", "audio": base64.b64encode(pcm).decode()}))
+            await session.send_audio(pcm, 24000)
 
     async def live_to_browser():
-        async for raw in session.socket:
-            event = json.loads(raw)
-            if event.get("type") == "session.output_audio.delta":
-                await websocket.send_bytes(base64.b64decode(event["delta"]))
-            elif event.get("type") == "session.closed":
-                break
+        async for pcm in session.audio(24000):
+            await websocket.send_bytes(pcm)
 
     tasks = [asyncio.create_task(browser_to_live()), asyncio.create_task(live_to_browser())]
     try:
@@ -152,3 +156,45 @@ async def voice(websocket: WebSocket, call_id: str):
         for task in tasks:
             task.cancel()
         await demo_calls.end(call)
+
+
+# ---- Real calls from the lab: the browser is the user, the phone is the representative.
+
+def phone_call_or_404(call_id: str):
+    call = telephony.find(call_id)
+    if call is None:
+        raise HTTPException(404, "Call not found")
+    return call
+
+
+@router.get("/phone-calls/config")
+def phone_config(request: Request, authorization: str = Header(default="")):
+    require_demo(request, authorization)
+    return {"telephony": settings.telephony_provider, "stt": settings.stt_provider,
+            "llm": settings.llm_provider, "voice": settings.voice_provider}
+
+
+@router.post("/phone-calls")
+async def start_phone_call(request: Request, body: StartPhoneCall, authorization: str = Header(default="")):
+    require_demo(request, authorization)
+    try:
+        call = await telephony.start_call(body.destination, body.goal)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return telephony.view(call)
+
+
+@router.get("/phone-calls/{call_id}")
+def phone_call_status(request: Request, call_id: str, authorization: str = Header(default="")):
+    require_demo(request, authorization)
+    return telephony.view(phone_call_or_404(call_id))
+
+
+@router.post("/phone-calls/{call_id}/hangup")
+async def phone_call_hangup(request: Request, call_id: str, authorization: str = Header(default="")):
+    require_demo(request, authorization)
+    call = phone_call_or_404(call_id)
+    await telephony.hangup(call)
+    return telephony.view(call)
