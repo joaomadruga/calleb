@@ -12,7 +12,13 @@ An agent that navigates call center phone menus and takes over the conversation 
 
 Live starts only when speech is needed. Twilio charges for the phone call and may charge separately for Media Streams; check the pricing for your account. Sending DTMF briefly interrupts the stream because Twilio's raw Media Streams do not support outbound DTMF injection.
 
-All agent prompts are in [src/agents/prompt.py](src/agents/prompt.py). Their instructions are written in English, while the voice agent is instructed to speak Brazilian Portuguese on calls.
+All agent prompts are in [src/agents/prompt.py](src/agents/prompt.py). The voice prompt defines how Calleb speaks Brazilian Portuguese with the representative in real and simulated calls.
+
+### Handoff to the account holder
+
+The current handoff starts the Live agent on the original call. To add a handoff to the account holder, use the Live event loop in [src/api/main.py](src/api/main.py) to accept a structured request with the representative's name, any available protocol number, what has already happened, and the specific next action for the account holder. The Twilio layer in [src/services/twilio_calls.py](src/services/twilio_calls.py) is where a second call leg could play that briefing privately before bridging both people. The account holder's destination should come from authenticated call setup, and the agent should announce their arrival only after Twilio confirms the connection.
+
+The current voice session has only the representative's audio channel. When a step requires the account holder, Calleb asks the representative how the account holder can resume the case.
 
 ## Setup
 
