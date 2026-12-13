@@ -22,6 +22,7 @@ class TwilioCall:
     transcripts: list[str] = field(default_factory=list)
     decisions: list[str] = field(default_factory=list)
     voice_session_id: str | None = None
+    conversation: list[str] = field(default_factory=list)
     epoch: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 

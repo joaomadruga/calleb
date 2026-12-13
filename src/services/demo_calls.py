@@ -16,6 +16,7 @@ class DemoCall:
     transcripts: list[str] = field(default_factory=list)
     decisions: list[str] = field(default_factory=list)
     voice_session_id: str | None = None
+    conversation: list[str] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def snapshot(self) -> dict:
@@ -26,6 +27,7 @@ class DemoCall:
             "transcripts": self.transcripts,
             "decisions": self.decisions,
             "voice_session_id": self.voice_session_id,
+            "conversation": self.conversation,
         }
 
 
@@ -57,7 +59,8 @@ class DemoCalls:
                     decisions=call.decisions,
                     latest_transcript=transcript,
                 )
-                call.voice_session_id = await voice_registry.activate(call.id, context)
+                call.voice_session_id = await voice_registry.activate(
+                    call.id, context, on_event=lambda role, text: call.conversation.append(f"{role}: {text}"))
                 call.mode = "voice"
             elif decision.action == "hangup":
                 call.mode = "ended"
@@ -65,9 +68,7 @@ class DemoCalls:
 
     async def end(self, call: DemoCall) -> None:
         call.mode = "ended"
-        session = voice_registry.sessions.pop(call.id, None)
-        if session:
-            await session.close()
+        await voice_registry.close(call.id)
 
 
 demo_calls = DemoCalls()

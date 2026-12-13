@@ -1,0 +1,23 @@
+# mlx-lm LoRA config for Qwen3.5-4B (QLoRA on the 4-bit MLX weights).
+model: mlx-community/Qwen3.5-4B-MLX-4bit
+train: true
+data: data/finetune/mlx
+fine_tune_type: lora
+adapter_path: models/adapters/calleb-qwen3.5-4b
+mask_prompt: true          # learn only the assistant replies, not the long system prompt
+num_layers: 16             # last 16 transformer blocks
+batch_size: 4
+grad_accumulation_steps: 2
+iters: 600                 # ~2.5 epochs over ~1,940 train examples at batch 4 x 2
+learning_rate: 1.0e-4
+max_seq_length: 2048
+grad_checkpoint: true      # trades speed for memory on 24 GB Macs
+steps_per_report: 20
+steps_per_eval: 100
+save_every: 200
+val_batches: 25
+seed: 7
+lora_parameters:
+  rank: 16
+  scale: 20.0
+  dropout: 0.05

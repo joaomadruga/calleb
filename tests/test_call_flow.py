@@ -66,3 +66,11 @@ def test_representative_shortcut_beats_product_category():
     model_choice = Decision(action="digits", digits="1", reason="Shampoo is a hair product")
     assert apply_navigation_policy(goal, transcript, model_choice).digits == "4"
     assert apply_navigation_policy(Goal(objective="Use self-service cancellation", reach_human=False), transcript, model_choice).digits == "1"
+
+
+def test_keys_not_offered_in_the_latest_speech_are_not_pressed():
+    goal = Goal(objective="Reschedule my delivery", reach_human=False)
+    repeated = Decision(action="digits", digits="4", reason="menu")
+    assert apply_navigation_policy(goal, "Central de atendimento, bom dia.", repeated).action == "wait"
+    assert apply_navigation_policy(goal, "Para entregas, digite quatro.", repeated).digits == "4"
+    assert apply_navigation_policy(goal, "Para entregas, digite 4.", repeated).digits == "4"
