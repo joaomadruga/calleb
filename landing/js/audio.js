@@ -1,5 +1,4 @@
-/* Calleb — sound: ringback, DTMF, hold music (WebAudio) and voices (speechSynthesis).
-   Everything is generated; no audio files. */
+/* Calleb — call sounds and generated speech. */
 (function (global) {
 'use strict';
 var ctx = null, out = null, line = null;
@@ -11,6 +10,11 @@ var ringBus = null;
 var listeners = [];
 var synth = global.speechSynthesis || null;
 var voices = [];
+var browserSpeech = new Set();
+var demoSpeech = null;
+var clips = new Map();
+var pendingClips = new Map();
+var savedSpeech = global.CallebDemoSpeech;
 
 function loadVoices() { if (synth) voices = synth.getVoices().filter(function (v) { return /^en(-|_|$)/i.test(v.lang); }); }
 if (synth) { loadVoices(); synth.addEventListener && synth.addEventListener('voiceschanged', loadVoices); }
@@ -151,7 +155,13 @@ function readMs(text) { return Math.max(900, 420 + text.length * 48); }
 function say(text, kind, onPulse) {
   return new Promise(function (resolve) {
     var done = false;
-    function fin() { if (done) return; done = true; clearTimeout(guard); resolve(); }
+    function fin() {
+      if (done) return;
+      done = true;
+      clearTimeout(guard);
+      browserSpeech.delete(fin);
+      resolve();
+    }
     var guard = setTimeout(fin, on && synth ? readMs(text) * 2.2 + 2500 : readMs(text));
     if (!on || !synth) return;
     var u = new SpeechSynthesisUtterance(text.replace(/[“”]/g, '"'));
@@ -165,10 +175,101 @@ function say(text, kind, onPulse) {
         if (event.name === 'word') onPulse(0.65 + Math.min(event.charLength || 0, 8) / 24);
       };
     }
+    browserSpeech.add(fin);
     synth.speak(u);
   });
 }
-function hush() { if (synth) synth.cancel(); }
+function demoSpeaker(type, rep) {
+  return type === 'rep' && rep === 'Dana · Northwind' ? 'dana' : type;
+}
+
+function loadClip(filename) {
+  if (clips.has(filename)) return Promise.resolve(clips.get(filename));
+  if (pendingClips.has(filename)) return pendingClips.get(filename).clip;
+
+  var controller = new AbortController();
+  var request = { controller: controller };
+  var timeout = setTimeout(function () { controller.abort(); }, 10000);
+  pendingClips.set(filename, request);
+  request.clip = fetch('assets/speech/' + filename, { signal: controller.signal }).then(function (response) {
+    if (!response.ok) throw new Error('Speech unavailable');
+    return response.arrayBuffer();
+  }).then(function (bytes) {
+    return ctx.decodeAudioData(bytes);
+  }).then(function (buffer) {
+    if (controller.signal.aborted) return null;
+    clips.set(filename, buffer);
+    if (clips.size > 12) clips.delete(clips.keys().next().value);
+    return buffer;
+  }).catch(function () {
+    return null;
+  }).finally(function () {
+    clearTimeout(timeout);
+    if (pendingClips.get(filename) === request) pendingClips.delete(filename);
+  });
+  return request.clip;
+}
+
+function prepareDemo(steps, index, rep) {
+  if (!on || !savedSpeech || !ensure()) return;
+  // Preload the next few spoken lines and hold approval branches until selected.
+  var count = 0;
+  for (var i = index; i < steps.length && count < 3; i++) {
+    var step = steps[i];
+    if (step[0] === 'ask') break;
+    var speaker = demoSpeaker(step[0], rep);
+    var filename = savedSpeech[speaker]?.[step[2] || step[1]];
+    if (!filename) continue;
+    loadClip(filename);
+    count++;
+  }
+}
+
+function sayDemo(text, type, rep) {
+  var speaker = demoSpeaker(type, rep);
+  var filename = savedSpeech?.[speaker]?.[text];
+  if (!on || !filename || !ensure()) return say(text, type);
+
+  if (demoSpeech) demoSpeech();
+  return new Promise(function (resolve) {
+    var source = null;
+    function finish() {
+      if (source) {
+        source.onended = null;
+        source.disconnect();
+      }
+      if (demoSpeech === cancel) demoSpeech = null;
+      resolve();
+    }
+    function cancel() {
+      if (source) source.stop();
+      finish();
+    }
+    demoSpeech = cancel;
+
+    loadClip(filename).then(function (buffer) {
+      if (demoSpeech !== cancel) return;
+      if (!buffer) {
+        demoSpeech = null;
+        say(text, type).then(resolve);
+        return;
+      }
+      source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(speaker === 'dana' ? line : out);
+      source.onended = finish;
+      source.start();
+    });
+  });
+}
+
+function hush() {
+  if (demoSpeech) demoSpeech();
+  pendingClips.forEach(function (request) { request.controller.abort(); });
+  pendingClips.clear();
+  if (synth) synth.cancel();
+  browserSpeech.forEach(function (finish) { finish(); });
+}
 
 function stopAll() {
   hush();
@@ -187,7 +288,7 @@ global.Sound = {
   ensure: ensure, level: level, setOn: setOn, isOn: function () { return on; },
   onChange: function (fn) { listeners.push(fn); },
   ringback: ringback, dtmf: dtmf, startHold: startHold, stopHold: stopHold,
-  thump: thump, chime: chime, say: say, hush: hush, stopAll: stopAll, readMs: readMs,
+  thump: thump, chime: chime, say: say, sayDemo: sayDemo, prepareDemo: prepareDemo, hush: hush, stopAll: stopAll, readMs: readMs,
   isHolding: function () { return !!hold; }
 };
 })(window);

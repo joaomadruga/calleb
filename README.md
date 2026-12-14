@@ -30,6 +30,16 @@ uv run uvicorn src.api.main:app --host 0.0.0.0 --port 8000
 
 Set the OpenAI key, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, a voice enabled Twilio number in `TWILIO_FROM_NUMBER`, your own `CALL_CONTROL_TOKEN`, and the public HTTPS API URL in `PUBLIC_BASE_URL`. The same host must accept `wss://` WebSockets. Configure your proxy to preserve the WebSocket upgrade and `X-Twilio-Signature` header.
 
+## Narrated landing-page simulation
+
+The narrated landing-page simulation serves Calleb and Dana’s saved MP3s from `landing/assets/speech`. Run the static site locally:
+
+```bash
+python3 -m http.server 5173 --bind 127.0.0.1 --directory landing
+```
+
+Open [http://127.0.0.1:5173](http://127.0.0.1:5173), turn on sound, and choose the billing scenario to hear Calleb and Dana. Playback uses the saved audio and falls back to browser speech if a clip is unavailable. The local speech service in `src/api/demo_tts.py` can generate replacement clips using `OPENAI_API_KEY`.
+
 ## Test locally without Twilio
 
 Set `OPENAI_API_KEY` and `DEMO_ENABLED=true` in `.env`, then start the server on localhost:

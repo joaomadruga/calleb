@@ -283,7 +283,7 @@ function step(s, dt) {
   var idleW = clamp((s.pose.gw - 0.55) / 0.45), tx, ty;
   autoLook(s, idleW);
   if (ptr.on && s.track) { tx = clampA((ptr.x - s.rc.cx) / (2 * s.rc.w), 1); ty = clampA(-(ptr.y - s.rc.cy) / (2 * s.rc.w), 1); }
-  else { tx = s.auto.x * idleW; ty = s.auto.y * idleW; }
+  else { tx = clampA(s.lookX + s.auto.x * idleW, 1); ty = clampA(s.lookY + s.auto.y * idleW, 1); }
   s.gx = gazeStep(s.gx, tx, dt); s.gy = gazeStep(s.gy, ty, dt);
   eyeStep(s, dt);
 }
@@ -398,9 +398,6 @@ function createMascot(host, opts) {
   svg.style.overflow = 'visible';
   s.svg = svg;
   var defs = el('defs', {}, svg);
-  var bodyPaint = el('linearGradient', { id: 'body' + uid, x1: '12%', y1: '0%', x2: '89%', y2: '100%' }, defs);
-  el('stop', { offset: '0%', 'stop-color': opts.color || '#ff7894' }, bodyPaint);
-  el('stop', { offset: '100%', 'stop-color': ink }, bodyPaint);
   s.clipEl = el('path', {}, el('clipPath', { id: 'cp' + uid }, defs));
   var MA = { maskUnits: 'userSpaceOnUse', x: -300, y: -300, width: 600, height: 600 };
   var mh = el('mask', Object.assign({ id: 'mh' + uid }, MA), defs), mb = el('mask', Object.assign({ id: 'mb' + uid }, MA), defs);
@@ -427,6 +424,7 @@ function createMascot(host, opts) {
   s.order = ORDERS[s.mode];
   s.eyeOverride = null;
   s.track = true;
+  s.lookX = opts.lookX || 0; s.lookY = opts.lookY || 0;
   s.rng = rng32(opts.seed || 977); s.n = 0; s.now = 0;
   s.seq = function (n) { return CL[s.order[n % s.order.length]](Math.floor(n / s.order.length)); };
   s.clip = s.seq(0); s.ct = 0; s.cp = 0; s.br = null;
@@ -458,7 +456,8 @@ function createMascot(host, opts) {
       s.still = { mode: s.mode, eye: s.eyeOverride };
       s.n = 0; s.clip = s.seq(0); s.ct = s.cp = 0; s.br = null;
       s.pose = poseAt(s.clip, 0, {});
-      s.fT = s.bT = s.gx = s.gy = 0;
+      s.fT = s.bT = 0;
+      s.gx = s.lookX; s.gy = s.lookY;
       targets(s);
       ['lr', 'k'].forEach(function (key) {
         s.sp[key].x = s.sp[key].t = s.tg[key];
