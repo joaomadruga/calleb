@@ -4,9 +4,11 @@ import json
 import logging
 import hmac
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from src.agents.context import VoiceHandoffContext
@@ -240,3 +242,16 @@ async def voice_stream(websocket: WebSocket, call: TwilioCall) -> None:
 
 
 app.mount("/mcp", mcp_app)
+
+
+LANDING_DIR = Path(__file__).resolve().parents[2] / "landing"
+
+
+@app.get("/", include_in_schema=False)
+@app.get("/index.html", include_in_schema=False)
+def landing_page():
+    return FileResponse(LANDING_DIR / "index.html")
+
+
+app.mount("/assets", StaticFiles(directory=LANDING_DIR / "assets"), name="landing-assets")
+app.mount("/js", StaticFiles(directory=LANDING_DIR / "js"), name="landing-scripts")

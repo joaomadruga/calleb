@@ -30,15 +30,22 @@ uv run uvicorn src.api.main:app --host 0.0.0.0 --port 8000
 
 Set the OpenAI key, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, a voice enabled Twilio number in `TWILIO_FROM_NUMBER`, your own `CALL_CONTROL_TOKEN`, and the public HTTPS API URL in `PUBLIC_BASE_URL`. The same host must accept `wss://` WebSockets. Configure your proxy to preserve the WebSocket upgrade and `X-Twilio-Signature` header.
 
-## Narrated landing-page simulation
+## Run the app and landing page together
 
-The narrated landing-page simulation serves Calleb and Dana’s saved MP3s from `landing/assets/speech`. Run the static site locally:
+```bash
+docker build -t calleb .
+docker run --rm -p 8000:8000 --env-file .env calleb
+```
+
+Open [http://localhost:8000](http://localhost:8000) for the landing page or [http://localhost:8000/demo](http://localhost:8000/demo) for the Call Lab with `DEMO_ENABLED=true`. The landing page is also available at the root URL when you run Uvicorn directly.
+
+The narrated simulation plays the saved MP3s in `landing/assets/speech` and falls back to browser speech if a clip is unavailable. The local speech service in `src/api/demo_tts.py` can generate replacement clips using `OPENAI_API_KEY`.
+
+To preview the landing by itself on port 5173, run:
 
 ```bash
 python3 -m http.server 5173 --bind 127.0.0.1 --directory landing
 ```
-
-Open [http://127.0.0.1:5173](http://127.0.0.1:5173), turn on sound, and choose the billing scenario to hear Calleb and Dana. Playback uses the saved audio and falls back to browser speech if a clip is unavailable. The local speech service in `src/api/demo_tts.py` can generate replacement clips using `OPENAI_API_KEY`.
 
 ## Test locally without Twilio
 
