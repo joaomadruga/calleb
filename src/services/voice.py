@@ -78,16 +78,24 @@ class VoiceSession:
     def ready(self) -> bool:
         return self.socket is not None
 
+    async def speak_first(self) -> None:
+        """GPT-Live starts on its own when its instructions say so."""
+
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         audio = resample_pcm(pcm, rate, LIVE_RATE)
         await self.socket.send(json.dumps({"type": "session.input_audio.append", "audio": base64.b64encode(audio).decode()}))
 
     async def audio(self, rate: int) -> AsyncIterator[bytes]:
-        async for raw in self.socket:
-            event = json.loads(raw)
+        async for event in self.events():
             if event.get("type") == "session.output_audio.delta":
                 yield resample_pcm(base64.b64decode(event["delta"]), LIVE_RATE, rate)
-            elif event.get("type") == "session.closed":
+
+    async def events(self) -> AsyncIterator[dict]:
+        """Server events, in the GPT-Live vocabulary that RealtimeSession also speaks."""
+        async for raw in self.socket:
+            event = json.loads(raw)
+            yield event
+            if event.get("type") == "session.closed":
                 break
 
     async def close(self) -> None:
@@ -100,6 +108,88 @@ class VoiceSession:
                 await self.socket.close()
                 self.socket = None
 
+
+
+class RealtimeSession(VoiceSession):
+    """OpenAI Realtime API (gpt-realtime-* models) behind the same interface as the GPT-Live session.
+
+    The server's voice activity detection ends each turn of the other speaker and starts the reply.
+    events() translates Realtime events to the GPT-Live names the rest of Calleb reads:
+    session.output_audio.delta, session.output_transcript.delta, session.input_transcript.delta,
+    plus session.turn_done when a reply is complete (GPT-Live has no such event).
+    """
+
+    async def start(self) -> str:
+        async with self.lock:
+            if self.session_id:
+                return self.session_id
+            self.socket = await connect(
+                f"wss://api.openai.com/v1/realtime?model={self.model}",
+                additional_headers={"Authorization": f"Bearer {settings.openai_api_key}"},
+                open_timeout=15,
+            )
+            await self.socket.send(json.dumps({"type": "session.update", "session": {
+                "type": "realtime",
+                "instructions": self.instructions or self.context.instructions(),
+                "output_modalities": ["audio"],
+                "audio": {
+                    "input": {
+                        "format": {"type": "audio/pcm", "rate": LIVE_RATE},
+                        "transcription": {"model": settings.realtime_transcription_model},
+                        "turn_detection": {"type": "server_vad", "silence_duration_ms": settings.realtime_silence_ms,
+                                           "create_response": True, "interrupt_response": True},
+                    },
+                    "output": {"format": {"type": "audio/pcm", "rate": LIVE_RATE}, "voice": self.voice},
+                },
+            }}))
+            try:
+                while True:
+                    event = json.loads(await asyncio.wait_for(self.socket.recv(), timeout=20))
+                    if event.get("type") == "session.updated":
+                        self.session_id = event["session"].get("id") or "realtime"
+                        return self.session_id
+                    if event.get("type") == "error":
+                        raise RuntimeError(str(event.get("error", event)))
+            except Exception:
+                await self.socket.close()
+                self.socket = None
+                raise
+
+    async def send_audio(self, pcm: bytes, rate: int) -> None:
+        audio = resample_pcm(pcm, rate, LIVE_RATE)
+        await self.socket.send(json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(audio).decode()}))
+
+    async def speak_first(self) -> None:
+        """The Realtime API answers turns; a response.create makes it talk before anyone speaks."""
+        await self.socket.send(json.dumps({"type": "response.create"}))
+
+    async def events(self) -> AsyncIterator[dict]:
+        names = {"response.output_audio.delta": "session.output_audio.delta",
+                 "response.output_audio_transcript.delta": "session.output_transcript.delta",
+                 "conversation.item.input_audio_transcription.delta": "session.input_transcript.delta",
+                 "response.done": "session.turn_done"}
+        async for raw in self.socket:
+            event = json.loads(raw)
+            kind = event.get("type")
+            if kind in names:
+                yield {**event, "type": names[kind]}
+            elif kind == "conversation.item.input_audio_transcription.completed":
+                yield {"type": "session.input_transcript.done", "transcript": event.get("transcript", "")}
+            elif kind == "error":
+                yield event
+
+    async def close(self) -> None:
+        if self.socket:
+            try:
+                await self.socket.close()
+            finally:
+                self.socket = None
+
+
+def openai_session(context, on_event=None, **options) -> VoiceSession:
+    """GPT-Live for gpt-live-* models, the Realtime API for gpt-realtime-* models."""
+    model = options.get("model") or settings.live_model
+    return (RealtimeSession if model.startswith("gpt-realtime") else VoiceSession)(context, on_event, **options)
 
 ECHO_LEARN_MS = 300
 HALLUCINATION_MAX_RMS = 1800  # stock phrases are kept only when clearly spoken
@@ -330,7 +420,7 @@ def session_class(provider: str | None = None):
     if provider == "haru":
         from src.services.haru_voice import HaruVoiceSession
         return HaruVoiceSession
-    return CascadeVoiceSession if provider == "local" else VoiceSession
+    return CascadeVoiceSession if provider == "local" else openai_session
 
 
 class VoiceRegistry:

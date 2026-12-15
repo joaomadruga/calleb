@@ -261,7 +261,7 @@ function autotestPanel() {
     ['Phone menu', 'A fictitious company menu, spoken with OpenAI text to speech'],
     ['Whisper + decision', 'Calleb hears each option and picks one with structured output'],
     ['Archil sandbox', 'Asked for a tracking number it doesn’t have, Calleb writes a script and runs it in an Archil sandbox over the account holder’s emails'],
-    ['GPT-Live', 'It answers the representative, then escalates what it can’t answer']
+    ['GPT Realtime', 'It answers the representative, then escalates what it can’t answer']
   ];
   return `<details class="autotest-card">
     <summary>
@@ -750,7 +750,7 @@ async function endRealCall() {
 const autotestActors = {
   system:'Test', ivr:'Phone menu', whisper:'Whisper', decision:'Decision', keypad:'Keypad', takeover:'Takeover', you:'You',
   sandbox:'Archil sandbox',
-  representative:'Representative', voice:'GPT-Live', agent:'Calleb', check:'Escalation check',
+  representative:'Representative', voice:'Voice agent', agent:'Calleb', check:'Escalation check',
   escalation:'Escalated', error:'Problem'
 };
 function autotestEntry(event) {

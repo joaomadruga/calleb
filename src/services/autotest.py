@@ -26,7 +26,7 @@ from src.core.goal import Goal
 from src.providers import openai
 from src.services import archil, ivr_maps
 from src.services.audio import resample_pcm, rms, wav8
-from src.services.voice import LIVE_RATE, VoiceSession
+from src.services.voice import LIVE_RATE, VoiceSession, openai_session
 
 log = logging.getLogger(__name__)
 
@@ -442,11 +442,11 @@ class Autotests:
         context = VoiceHandoffContext(goal=GOAL, menu_transcripts=run.call_log, decisions=[
             line for line in run.call_log if line.startswith("Calleb pressed")
         ], latest_transcript=heard, language="en-US")
-        session = VoiceSession(context, model=settings.autotest_live_model,
+        session = openai_session(context, model=settings.autotest_live_model,
                                delegation_model=settings.autotest_decision_model)
         await session.start()
-        run.add("voice", "GPT-Live took over the call", f"Session {session.session_id}", settings.autotest_live_model)
-        run.add("voice", "Context sent to GPT-Live",
+        run.add("voice", "The voice agent took over the call", f"Session {session.session_id}", settings.autotest_live_model)
+        run.add("voice", "Context sent to the voice agent",
                 f"Goal: {GOAL.objective}\nContext: {GOAL.context}\nCall so far:\n" + "\n".join(f"• {line}" for line in run.call_log),
                 settings.autotest_live_model)
         listener = LiveListener(session, run)
@@ -462,15 +462,15 @@ class Autotests:
                 else:
                     pcm = greeting_audio  # the greeting Calleb just heard is GPT-Live's first input
                 asked = index
-                run.add("voice", "Representative audio sent to GPT-Live", f"\u201c{line}\u201d", settings.autotest_live_model)
+                run.add("voice", "Representative audio sent to the voice agent", f"\u201c{line}\u201d", settings.autotest_live_model)
                 reply = await listener.turn(pcm)
                 if listener.heard:
-                    run.add("voice", "GPT-Live heard", listener.take_heard(), settings.autotest_live_model)
+                    run.add("voice", "Voice agent heard", listener.take_heard(), settings.autotest_live_model)
                 if run.taken_over.is_set():
                     break
                 if not reply:
                     received = ", ".join(f"{kind} ×{count}" for kind, count in listener.kinds.most_common()) or "nothing"
-                    run.add("agent", "Calleb did not reply", f"No speech from the agent after 20 s. GPT-Live sent: {received}.",
+                    run.add("agent", "Calleb did not reply", f"No speech from the agent after 20 s. The voice agent sent: {received}.",
                             settings.autotest_live_model)
                     continue
                 run.add("agent", "Calleb replied", reply, settings.autotest_live_model, audio=listener.take_audio())
@@ -496,16 +496,17 @@ class Autotests:
                 run.status = "escalated"
                 run.add("system", "Nobody took over", "The test ends with the escalation.")
                 return
-        run.add("voice", "GPT-Live left the call", "The session was closed so you can talk.", settings.autotest_live_model)
+        run.add("voice", "The voice agent left the call", "The session was closed so you can talk.", settings.autotest_live_model)
         await self.user_conversation(run, REPRESENTATIVE[asked][1])
 
     async def user_conversation(self, run: AutotestRun, question: str) -> None:
         """After you take over, a GPT-Live agent plays the representative and talks with you in real time."""
-        session = VoiceSession(None, model=settings.autotest_live_model, delegation_model=settings.autotest_decision_model,
+        session = openai_session(None, model=settings.autotest_live_model, delegation_model=settings.autotest_decision_model,
                                instructions=representative_persona(question), voice=settings.autotest_representative_voice)
         await session.start()
-        run.add("voice", "GPT-Live is now the representative",
-                f"A second GPT-Live session plays Ana from QuickShip and talks with you. Session {session.session_id}",
+        await session.speak_first()  # Ana opens by asking her question again
+        run.add("voice", "A voice agent is now the representative",
+                f"A second realtime session plays Ana from QuickShip and talks with you. Session {session.session_id}",
                 settings.autotest_live_model)
         run.rep_live = True
         said: list[str] = []
@@ -529,8 +530,7 @@ class Autotests:
                 await session.send_audio(await run.user_audio.get(), TTS_RATE)
 
         async def downlink():
-            async for raw in session.socket:
-                event = json.loads(raw)
+            async for event in session.events():
                 kind = event.get("type")
                 now = time.monotonic()
                 if kind == "session.output_audio.delta":
@@ -544,10 +544,13 @@ class Autotests:
                 elif kind == "session.input_transcript.delta":
                     last["you"] = now
                     said.append(event.get("delta", ""))
+                elif kind == "session.input_transcript.done" and not said:
+                    last["you"] = now
+                    said.append(event.get("transcript", ""))
+                elif kind == "session.turn_done":
+                    last["rep"] = 0.0  # the reply is complete: show it now
                 elif kind == "error":
-                    run.add("error", "GPT-Live error", str(event.get("error", event))[:300], settings.autotest_live_model)
-                elif kind == "session.closed":
-                    break
+                    run.add("error", "Voice agent error", str(event.get("error", event))[:300], settings.autotest_live_model)
 
         async def transcripts():
             while not ended.is_set():
@@ -632,12 +635,12 @@ class LiveListener:
         self.reply: list[str] = []
         self.heard: list[str] = []
         self.spoken: list[bytes] = []
-        self.kinds: Counter = Counter()  # event types GPT-Live sent during the current turn
+        self.kinds: Counter = Counter()  # event types the voice agent sent during the current turn
         self.last_output = 0.0
+        self.turn_done = False  # the Realtime API says when a reply is complete; GPT-Live does not
 
     async def read(self) -> None:
-        async for raw in self.session.socket:
-            event = json.loads(raw)
+        async for event in self.session.events():
             kind = event.get("type")
             self.kinds[kind] += 1
             if kind == "session.output_audio.delta":
@@ -651,12 +654,14 @@ class LiveListener:
                 self.reply.append(event.get("delta", ""))
             elif kind == "session.input_transcript.delta":
                 self.heard.append(event.get("delta", ""))
+            elif kind == "session.input_transcript.done" and not self.heard:
+                self.heard.append(event.get("transcript", ""))
+            elif kind == "session.turn_done":
+                self.turn_done = True
             elif kind == "error":
-                log.warning("GPT-Live error: %s", event)
+                log.warning("Voice agent error: %s", event)
                 if self.run:
-                    self.run.add("error", "GPT-Live error", str(event.get("error", event))[:300], settings.autotest_live_model)
-            elif kind == "session.closed":
-                break
+                    self.run.add("error", "Voice agent error", str(event.get("error", event))[:300], settings.autotest_live_model)
 
     def take_audio(self) -> bytes:
         audio, self.spoken = b"".join(self.spoken), []
@@ -670,14 +675,14 @@ class LiveListener:
         step = TTS_RATE * 2 * self.CHUNK_MS // 1000
         for offset in range(0, len(pcm), step):
             chunk = pcm[offset:offset + step]
-            await self.session.socket.send(json.dumps({"type": "session.input_audio.append",
-                                                       "audio": base64.b64encode(resample_pcm(chunk, TTS_RATE, LIVE_RATE)).decode()}))
+            await self.session.send_audio(chunk, TTS_RATE)
             await asyncio.sleep(self.CHUNK_MS / 1000)  # real time, like a phone line
 
     async def turn(self, pcm: bytes) -> str:
         self.reply = []
         self.spoken = []
         self.last_output = 0.0
+        self.turn_done = False
         self.kinds.clear()
         await self.send(pcm)
         silence = bytes(TTS_RATE * 2 * self.CHUNK_MS // 1000)
@@ -686,6 +691,8 @@ class LiveListener:
             await self.send(silence)  # keep the line open while the agent thinks and speaks
             now = time.monotonic()
             spoke = self.last_output > sent_at
+            if spoke and self.turn_done and now - self.last_output > 0.3:
+                return "".join(self.reply).strip()
             if spoke and now - self.last_output > self.END_OF_TURN_S:
                 return "".join(self.reply).strip()
             if not spoke and now - sent_at > self.REPLY_TIMEOUT_S:
