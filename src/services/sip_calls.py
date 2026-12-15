@@ -11,6 +11,7 @@ import json
 import logging
 import random
 import re
+from pathlib import Path
 import struct
 import time
 from dataclasses import dataclass, field
@@ -22,6 +23,7 @@ from websockets.asyncio.client import connect
 
 from src.agents.context import VoiceHandoffContext
 from src.agents.decision import decide, transcribe_audio
+from src.services import ivr_maps
 from src.core.config import settings
 from src.core.goal import Goal
 from src.services.audio import SpeechSegmenter, mulaw_to_pcm, pcm_to_mulaw, wav8
@@ -32,6 +34,7 @@ KEYPAD = re.compile(r"\b(?:digite|tecle|aperte|pressione|disque|press|dial)\b", 
 EXTENSION = re.compile(r"^[0-9A-Za-z_.-]{1,40}$")
 FRAME_BYTES = 160  # 20 ms of 8 kHz mu-law
 ENDED = {"ended", "failed"}
+MAX_RECORDING_BYTES = 8000 * 2 * 60 * 30  # 30 minutes per side
 
 
 def parse_rtp(packet: bytes) -> bytes | None:
@@ -122,6 +125,15 @@ class SipCall:
     decisions: list[str] = field(default_factory=list)
     conversation: list[str] = field(default_factory=list)
     voice_session_id: str | None = None
+    voice_provider: str = ""
+    route_hint: str = ""
+    route_steps: list[tuple[str, str]] = field(default_factory=list)
+    answered_at: float = 0.0
+    human_at: float = 0.0
+    route_recorded: bool = False
+    listeners: set = field(default_factory=set)  # browser sessions of a person who took over, fed with phone audio
+    heard_audio: bytearray = field(default_factory=bytearray)   # the line (menu, representative), PCM16 8 kHz
+    spoken_audio: bytearray = field(default_factory=bytearray)  # Calleb, or you after a takeover, PCM16 8 kHz
     epoch: int = 0
     rtp: RtpEndpoint | None = None
     segmenter: SpeechSegmenter = field(default_factory=SpeechSegmenter)
@@ -131,6 +143,15 @@ class SipCall:
     acting: bool = False
     speech_ended_at: float = 0.0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def recordings(self) -> dict[str, bytes]:
+        """WAV files saved with the call history: what the line said and what Calleb (or you) said."""
+        files = {"line": bytes(self.heard_audio), "calleb": bytes(self.spoken_audio)}
+        return {name: wav8(pcm) for name, pcm in files.items() if pcm}
+
+    def keep(self, buffer: bytearray, pcm: bytes) -> None:
+        if len(buffer) < MAX_RECORDING_BYTES:
+            buffer.extend(pcm)
 
     @property
     def phone_channel(self) -> str:
@@ -216,14 +237,19 @@ class SipCalls:
 
     # ---- calls -----------------------------------------------------------------
 
-    async def create(self, destination: str, goal: Goal | str) -> SipCall:
+    async def create(self, destination: str, goal: Goal | str, voice_provider: str | None = None) -> SipCall:
         if not EXTENSION.fullmatch(destination):
             raise ValueError("destination must be a SIP extension such as 1001")
         await self.ensure_listener()
         call = SipCall(id=uuid4().hex, destination=destination, goal=Goal.from_value(goal),
                        segmenter=SpeechSegmenter(end_silence_ms=settings.menu_end_silence_ms,
-                                                 threshold=settings.vad_rms_threshold))
+                                                 threshold=settings.vad_rms_threshold),
+                       voice_provider=voice_provider or settings.voice_provider)
+        call.route_hint = await asyncio.to_thread(ivr_maps.hint_for, destination)
         self.calls[call.id] = call
+        if call.voice_provider == "haru":  # load the realtime model while the menu is navigated
+            from src.services import haru_voice
+            self.spawn(call, haru_voice.preload())
         try:
             call.rtp = await self.open_rtp(call)
             await self.ari.request("POST", "/bridges", type="mixing", bridgeId=call.id)
@@ -269,6 +295,7 @@ class SipCalls:
             # The originated channel enters the app once the softphone answers.
             await self.ari.request("POST", f"/bridges/{call.id}/addChannel", channel=call.phone_channel)
             call.status = "in-progress"
+            call.answered_at = time.monotonic()
         elif kind in {"StasisEnd", "ChannelDestroyed"} and call.status not in ENDED:
             call.status = "ended"
             call.mode = "ended"
@@ -277,7 +304,11 @@ class SipCalls:
     def on_audio(self, call: SipCall, pcm: bytes) -> None:
         if call.status != "in-progress":
             return
-        if call.mode == "voice":
+        call.keep(call.heard_audio, pcm)
+        if call.mode == "user":
+            for queue in list(call.listeners):
+                queue.put_nowait(pcm)
+        elif call.mode == "voice":
             session = voice_registry.sessions.get(call.id)
             if session and session.ready:
                 self.spawn(call, session.send_audio(pcm, 8000))
@@ -298,6 +329,10 @@ class SipCalls:
         async with call.lock:  # transcribe utterances in the order they were heard
             if call.mode != "menu" or call.epoch != epoch:
                 return
+            if settings.debug_audio_dir:
+                folder = Path(settings.debug_audio_dir)
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / f"{call.id}_{time.time():.0f}_menu.wav").write_bytes(wav8(pcm))
             transcript = await transcribe_audio(wav8(pcm), "segment.wav", "audio/wav")
         if not transcript or call.mode != "menu" or call.epoch != epoch:
             return
@@ -317,7 +352,7 @@ class SipCalls:
         # Prepare a spoken reply while the menu decision runs, in case a human answered.
         speculative = await self.speculate(call, transcript)
         try:
-            decision = await decide(call.goal, transcript, call.transcripts)
+            decision = await decide(call.goal, transcript, call.transcripts, call.route_hint)
         except BaseException:
             if speculative:
                 await speculative.close()
@@ -332,11 +367,13 @@ class SipCalls:
             call.transcripts = (call.transcripts + [transcript])[-20:]
             call.decisions = (call.decisions + [f"{decision.action}: {decision.digits or decision.reason}"])[-20:]
             if decision.action == "voice":
+                call.human_at = time.monotonic()
                 await self.start_voice(call, transcript, speculative)
                 return
             if speculative:
                 await speculative.close()
             if decision.action == "digits":
+                call.route_steps.append((transcript, decision.digits))
                 await self.send_digits(call, decision.digits)
             elif decision.action == "hangup":
                 await self.hangup(call)
@@ -344,7 +381,7 @@ class SipCalls:
             call.acting = False
 
     async def speculate(self, call: SipCall, transcript: str) -> CascadeVoiceSession | None:
-        if settings.voice_provider != "local" or KEYPAD.search(transcript):
+        if call.voice_provider != "local" or KEYPAD.search(transcript):
             return None
         context = VoiceHandoffContext(goal=call.goal, menu_transcripts=call.transcripts + [transcript],
                                       decisions=call.decisions, latest_transcript=transcript)
@@ -356,6 +393,7 @@ class SipCalls:
 
     async def start_voice(self, call: SipCall, transcript: str, prepared: CascadeVoiceSession | None = None) -> None:
         record = lambda role, text: call.conversation.append(f"{role}: {text}")
+        call.conversation.append("calleb: Atendente humano na linha. O agente de voz assumiu a conversa.")
         if prepared is not None:
             call.conversation.extend(prepared.pending_events)
             prepared.on_event = record
@@ -364,9 +402,10 @@ class SipCalls:
         else:
             context = VoiceHandoffContext(goal=call.goal, menu_transcripts=call.transcripts,
                                           decisions=call.decisions, latest_transcript=transcript)
-            call.voice_session_id = await voice_registry.activate(call.id, context, on_event=record)
+            call.voice_session_id = await voice_registry.activate(call.id, context, on_event=record,
+                                                                  provider=call.voice_provider)
         session = voice_registry.sessions.get(call.id)
-        if isinstance(session, CascadeVoiceSession):
+        if hasattr(session, "on_end"):
             session.on_end = lambda: self.hangup(call)
         call.mode = "voice"
         call.epoch += 1
@@ -384,6 +423,25 @@ class SipCalls:
                 first = False
             if call.rtp:
                 call.rtp.send_pcm(pcm)
+                call.keep(call.spoken_audio, pcm)
+
+    async def take_over(self, call: SipCall) -> None:
+        """A person replaces the agent: the voice session closes and the browser carries the audio."""
+        if call.status in ENDED or call.mode == "user":
+            return
+        call.mode = "user"
+        call.epoch += 1
+        if not call.human_at:
+            call.human_at = time.monotonic()
+        await voice_registry.close(call.id)
+        if call.rtp:
+            call.rtp.clear()
+        call.conversation.append("calleb: You took over the call. Calleb stepped back.")
+
+    def speak_as_user(self, call: SipCall, pcm8: bytes) -> None:
+        if call.mode == "user" and call.rtp:
+            call.rtp.send_pcm(pcm8)
+            call.keep(call.spoken_audio, pcm8)
 
     async def send_digits(self, call: SipCall, digits: str) -> None:
         if not re.fullmatch(r"[0-9*#]{1,32}", digits):
@@ -401,6 +459,11 @@ class SipCalls:
         await self.cleanup(call)
 
     async def cleanup(self, call: SipCall) -> None:
+        if not call.route_recorded and call.answered_at:
+            call.route_recorded = True
+            seconds = call.human_at - call.answered_at if call.human_at else None
+            await asyncio.to_thread(ivr_maps.record_call, call, call.route_steps,
+                                    bool(call.human_at), seconds)
         await voice_registry.close(call.id)
         for task in list(call.tasks):
             if task is not asyncio.current_task():

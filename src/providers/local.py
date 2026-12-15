@@ -50,13 +50,37 @@ class LocalWhisper:
                 finally:
                     os.unlink(handle.name)
             log.info("local whisper took %.0f ms", (time.perf_counter() - started) * 1000)
-        return result["text"].strip()
+        return clean_transcript(result)
 
     async def transcribe(self, audio: bytes, filename: str) -> str:
         return await asyncio.to_thread(self._run, audio, filename)
 
     def warm_up(self) -> None:
         self._run(_silent_wav(), "warmup.wav")
+
+
+def _normalize(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
+
+
+def clean_transcript(result: dict) -> str:
+    """Drop the segments Whisper invents on noise: echoes of the prompt, unlikely decodes and other scripts."""
+    prompt = _normalize(settings.local_whisper_prompt or "")
+    kept = []
+    for segment in result.get("segments") or [{"text": result.get("text", "")}]:
+        text = segment.get("text", "").strip()
+        normalized = _normalize(text)
+        if not normalized or (prompt and normalized in prompt):
+            continue
+        if segment.get("no_speech_prob", 0) > 0.6 and segment.get("avg_logprob", 0) < -1:
+            continue
+        if segment.get("avg_logprob", 0) < -1.2 or segment.get("compression_ratio", 0) > 2.4:
+            continue
+        letters = [ch for ch in text if ch.isalpha()]
+        if letters and sum(ch.isascii() or ch in "áàâãéêíóôõúçüÁÀÂÃÉÊÍÓÔÕÚÇ" for ch in letters) / len(letters) < 0.9:
+            continue
+        kept.append(text)
+    return " ".join(kept).strip()
 
 
 def _silent_wav() -> bytes:

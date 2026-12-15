@@ -122,7 +122,7 @@ def test_cascade_session_stops_talking_on_barge_in(monkeypatch):
         await asyncio.gather(*session.hearing)
         await session.reply
         queued = session.output.qsize()
-        for frame in [LOUD] * 15:  # 300 ms of the representative talking over the agent
+        for frame in [QUIET] * 16 + [LOUD] * 15:  # echo calibration, then 300 ms of the representative talking over the agent
             await session.send_audio(frame, 8000)
         return queued, session.output.qsize()
 
@@ -162,7 +162,7 @@ def test_sip_call_rings_bridges_and_presses_keys(monkeypatch):
     async def fake_transcribe(audio, filename, content_type):
         return "Para falar com um atendente, digite 4."
 
-    async def fake_decide(goal, transcript, history):
+    async def fake_decide(goal, transcript, history, *_):
         return Decision(action="digits", digits="4", reason="human")
 
     monkeypatch.setattr(calls, "ensure_listener", no_listener)
@@ -256,7 +256,7 @@ def test_sip_reply_is_prepared_while_the_decision_runs(monkeypatch):
     async def fake_transcribe(audio, filename, content_type):
         return "Boa tarde, Lucas falando. Em que posso ser útil?"
 
-    async def fake_decide(goal, transcript, history):
+    async def fake_decide(goal, transcript, history, *_):
         order.append("decide")
         await asyncio.sleep(0.05)
         return Decision(action="voice", digits="", reason="human")
@@ -277,8 +277,9 @@ def test_sip_reply_is_prepared_while_the_decision_runs(monkeypatch):
 
     call, queued = asyncio.run(run())
     assert call.mode == "ended" and queued > 0
-    assert call.conversation[0] == "representative: Boa tarde, Lucas falando. Em que posso ser útil?"
-    assert call.conversation[1].startswith("agent: ")
+    assert call.conversation[0].startswith("calleb: Atendente humano")
+    assert call.conversation[1] == "representative: Boa tarde, Lucas falando. Em que posso ser útil?"
+    assert call.conversation[2].startswith("agent: ")
 
 
 def test_new_menu_speech_replaces_a_pending_decision(monkeypatch):
@@ -295,7 +296,7 @@ def test_new_menu_speech_replaces_a_pending_decision(monkeypatch):
     async def fake_transcribe(audio, filename, content_type):
         return next(heard)
 
-    async def fake_decide(goal, transcript, history):
+    async def fake_decide(goal, transcript, history, *_):
         decided.append(transcript)
         await asyncio.sleep(0.05)
         return Decision(action="wait", reason="listening")

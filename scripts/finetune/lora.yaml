@@ -5,16 +5,16 @@ data: data/finetune/mlx
 fine_tune_type: lora
 adapter_path: models/adapters/calleb-qwen3.5-4b
 mask_prompt: true          # learn only the assistant replies, not the long system prompt
-num_layers: 16             # last 16 transformer blocks
-batch_size: 4
-grad_accumulation_steps: 2
-iters: 600                 # ~2.5 epochs over ~1,940 train examples at batch 4 x 2
+num_layers: 8              # last 8 blocks: lower memory so the Mac stays usable
+batch_size: 1
+grad_accumulation_steps: 8
+iters: 4800                # batch 1: ~2.5 epochs over ~1,940 train examples
 learning_rate: 1.0e-4
 max_seq_length: 2048
 grad_checkpoint: true      # trades speed for memory on 24 GB Macs
-steps_per_report: 20
-steps_per_eval: 100
-save_every: 200
+steps_per_report: 100
+steps_per_eval: 800
+save_every: 800
 val_batches: 25
 seed: 7
 lora_parameters:

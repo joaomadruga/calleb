@@ -9,6 +9,7 @@ class VoiceHandoffContext(BaseModel):
     menu_transcripts: list[str] = Field(default_factory=list)
     decisions: list[str] = Field(default_factory=list)
     latest_transcript: str
+    language: str = "pt-BR"
 
     def instructions(self) -> str:
         return voice_handoff_instructions(
@@ -16,4 +17,5 @@ class VoiceHandoffContext(BaseModel):
             menu_transcripts=self.menu_transcripts,
             decisions=self.decisions,
             latest_transcript=self.latest_transcript,
+            language=self.language,
         )

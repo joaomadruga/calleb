@@ -37,7 +37,7 @@ docker build -t calleb .
 docker run --rm -p 8000:8000 --env-file .env calleb
 ```
 
-Open [http://localhost:8000](http://localhost:8000) for the landing page or [http://localhost:8000/demo](http://localhost:8000/demo) for the Call Lab with `DEMO_ENABLED=true`. The landing page is also available at the root URL when you run Uvicorn directly.
+Open [http://localhost:8000](http://localhost:8000) for the landing page and its call room (`/#call`). The landing page is also available at the root URL when you run Uvicorn directly. The old `/demo` call lab was retired and redirects to the call room.
 
 **Set up a call** opens the call room. Use a sample for a simulated call, or select **Real call** and enter the configured `CALL_CONTROL_TOKEN` to dial through the API. The room polls call status and shows the agent’s decisions and available transcripts. Attach UTF-8 TXT, Markdown, or CSV files to include short excerpts in a real call’s context. Simulation history is stored in the browser. Real-call credentials and transcripts stay out of that history.
 
@@ -49,19 +49,20 @@ To preview the landing by itself on port 5173, run:
 python3 -m http.server 5173 --bind 127.0.0.1 --directory landing
 ```
 
-## Test locally without Twilio
+## Test locally
 
-Set `OPENAI_API_KEY` and `DEMO_ENABLED=true` in `.env`, then start the server on localhost:
+Set `OPENAI_API_KEY` and `CALL_CONTROL_TOKEN` in `.env`, then start the server on localhost:
 
 ```bash
 uv run uvicorn src.api.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Open [http://127.0.0.1:8000/demo](http://127.0.0.1:8000/demo). The lab can also place a real call to your own phone; see [Test calls with SIP](#test-calls-with-sip-without-twilio). Enter the agent's **goal**, start a simulation, and play the phone system. You can type a menu prompt for a fast test or record one through your microphone to test Whisper. The UI shows the Luna decision and any digits it selects. When Luna decides that speech is needed, the backend starts GPT-Live with the accumulated menu context. Connect your microphone and play the human representative; the agent's voice comes through your speakers. Headphones help prevent feedback.
+Open [http://127.0.0.1:8000/#call](http://127.0.0.1:8000/#call). The call room has two modes:
 
-The simulation does not place a phone call or use Twilio. With the OpenAI providers it makes real OpenAI API calls and incurs their charges; with the local providers it uses no cloud service. Demo routes are disabled unless `DEMO_ENABLED=true`. If `CALL_CONTROL_TOKEN` is set, enter it in the UI; it is required for demo API and voice access. Without a token, those routes accept only direct localhost requests. The demo state is kept in memory.
+- **Simulation** plays a scripted call in the browser. It calls no service and stores finished simulations in the browser.
+- **Real call** places a call through the configured telephony provider. Enter the control token, the number or SIP extension (see [Test calls with SIP](#test-calls-with-sip-without-twilio)), and the voice agent that takes over when a person answers. The room shows menu speech, decisions and the voice conversation while the call runs. **History** lists finished real calls with their full transcripts, read from the server.
 
-`POST /calls` accepts `{"destination":"+5511999999999","goal":"Reach a representative to resolve my request"}` and returns `call_id` and `twilio_sid`. `GET /calls/{call_id}` shows the mode and decisions. `POST /calls/{call_id}/digits` accepts `{"digits":"1"}` for manual intervention; `POST /calls/{call_id}/hangup` ends the call. These endpoints require the control token in an `Authorization: Bearer` header. The WebSockets and status callback verify Twilio signatures.
+`POST /calls` accepts `{"destination":"+5511999999999","goal":"Reach a representative to resolve my request"}` and an optional `voice_provider` (`openai`, `local` or `haru`), and returns `call_id` and `twilio_sid`. `GET /calls/{call_id}` shows the mode and decisions. `POST /calls/{call_id}/digits` accepts `{"digits":"1"}` for manual intervention; `POST /calls/{call_id}/hangup` ends the call. These endpoints require the control token in an `Authorization: Bearer` header. The WebSockets and status callback verify Twilio signatures.
 
 ## Providers
 
@@ -92,14 +93,29 @@ The local voice agent ends each representative turn after `VOICE_END_SILENCE_MS`
 
 ## Test calls with SIP, without Twilio
 
-In this test you play both sides. As the user, you set the goal in the call lab or through MCP. As the call center, you answer on your phone and play the menu and the representative. Calleb places the call as if it were calling a company.
+In this test you play both sides. As the user, you set the goal in the call room or through MCP. As the call center, you answer on your phone and play the menu and the representative. Calleb places the call as if it were calling a company.
 
 1. Set `SIP_PASSWORD` and `ARI_PASSWORD` in `.env` to long random values, and `TELEPHONY_PROVIDER=sip`.
 2. Run `deploy/asterisk/setup.sh`, then `docker compose -f deploy/asterisk/compose.yaml up -d --build` (Colima or Docker Desktop). The setup script detects the Mac's LAN IP; set `SIP_LAN_IP` if it picks the wrong one.
 3. Install a softphone such as Linphone or Zoiper on your phone, on the same Wi-Fi network. Add a SIP account with user `1001`, the `SIP_PASSWORD`, and the Mac's LAN IP as the domain, over UDP. Dial `600` to hear your own voice echoed back.
-4. Open the call lab, enter a goal, and choose **Call my phone**, or use the MCP `start_call` tool with destination `1001`. The lab shows transcripts, decisions and the voice conversation while the call runs.
+4. Open the call room at `/#call`, fill in the steps, choose **Real call** with number `1001`, or use the MCP `start_call` tool with destination `1001`. The room shows transcripts, decisions and the voice conversation while the call runs.
 
 Asterisk sends menu keys as real DTMF without interrupting the audio. SIP port 5060 and RTP ports 10000–10049 are open on your LAN while the container runs; ARI listens only on localhost. Stop the container when you finish testing. This path tests the agent, not the public phone network or Twilio.
+
+## Learned menu routes and call history
+
+After each answered call, Calleb saves the keys it pressed, whether they reached a human, and how long it took. It also saves the full transcript: menu speech, decisions, and the voice conversation with the representative. The next call to the same number receives the route that most often reached a human as a hint. The hint never presses keys by itself: Calleb presses a key only when the latest menu speech offers it.
+
+- Storage: plain files in `IVR_MAP_DIR` (default `data/ivr_maps`): `routes/<destination>/*.json`, one route per call, and one folder per call or automated test in `calls/<call_id>/` with `call.json` (transcript), `events.json` (test steps), `summary.json` (latest live summary) and `audio/*.wav`. SIP calls save `line.wav` (menu and representative) and `calleb.wav` (Calleb, or you after a takeover); tests save every spoken step. The call room's **History** lists them, and saved tests reopen with their audio, even after a server restart. Routes older than `IVR_MAP_MAX_AGE_DAYS` (default 30) are ignored. Set `IVR_MAP_ENABLED=false` to turn this off.
+- Read with the control token: `GET /history`, `GET /history/{call_id}`, and `GET /ivr-maps/{destination}`. In MCP, use `list_call_history`, `get_call_history`, `get_ivr_map`, and `forget_ivr_map`.
+- Sharing between servers: mount an [Archil](https://docs.archil.com) disk and point `IVR_MAP_DIR` to a folder on it, such as `/Volumes/calleb/ivr_maps` on macOS. Each call only adds new files, so servers never edit each other's files.
+- Privacy: menu prompts are stored with long numbers masked. **Transcripts are stored in full** and can contain personal data, so protect the file and delete it with `forget_ivr_map` when you no longer need it.
+
+## Archil sandboxes in the automated test
+
+The call room's automated test asks Calleb for something it does not know: the phone menu wants the **10-digit tracking number** from the order confirmation email. Calleb decides it needs a lookup, `gpt-6.2-sol` writes a Python script, and an [Archil serverless sandbox](https://docs.archil.com/compute/serverless-execution) runs it: a fresh Firecracker microVM with the `calleb` disk mounted at `/mnt/archil`, where the account holder's sample emails live in `holder/emails/`. Several emails hold similar numbers, so the script has to pick the right one. Calleb then enters the number with DTMF tones. The test writes the sample emails to the disk from a sandbox too, so it needs no local mount.
+
+Set `ARCHIL_API_KEY` (from the Archil console). `ARCHIL_REGION` defaults to `aws-us-east-1` and the disk is found by `ARCHIL_DISK_NAME` (default `calleb`), or set `ARCHIL_DISK_ID`. Each sandbox run is one serverless call.
 
 ## Fine-tuning the local model
 
@@ -113,7 +129,7 @@ Run `scripts/finetune/train.sh`. Check the dataset licenses in that README befor
 
 ## Core goal and MCP access
 
-The [Goal model](src/core/goal.py) is part of the agent core, independent of the demo UI. Every real or simulated call stores a validated goal with an `objective`, optional `context` and `success_criteria`, and a `reach_human` flag that defaults to `true`. The menu decision prompt and Live handoff both receive this goal. When `reach_human` is enabled, a clearly announced representative key takes priority over product categories. REST callers can pass a plain objective string or the full object:
+The [Goal model](src/core/goal.py) is part of the agent core, independent of the UI. Every real or simulated call stores a validated goal with an `objective`, optional `context` and `success_criteria`, and a `reach_human` flag that defaults to `true`. The menu decision prompt and Live handoff both receive this goal. When `reach_human` is enabled, a clearly announced representative key takes priority over product categories. REST callers can pass a plain objective string or the full object:
 
 ```json
 {

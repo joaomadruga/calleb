@@ -12,6 +12,7 @@ import logging
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
 from uuid import uuid4
 
 from websockets.asyncio.client import connect
@@ -30,8 +31,14 @@ FRAME_MS = 20
 class VoiceSession:
     """OpenAI Live session (the original cloud behaviour)."""
 
-    def __init__(self, context: VoiceHandoffContext, on_event: Callable[[str, str], None] | None = None):
+    def __init__(self, context: VoiceHandoffContext | None, on_event: Callable[[str, str], None] | None = None,
+                 model: str | None = None, delegation_model: str | None = None, instructions: str | None = None,
+                 voice: str | None = None):
         self.context = context
+        self.instructions = instructions  # replaces the handoff instructions, e.g. for a simulated representative
+        self.voice = voice or settings.live_voice
+        self.model = model or settings.live_model
+        self.delegation_model = delegation_model or settings.decision_model
         self.session_id: str | None = None
         self.socket = None
         self.lock = asyncio.Lock()
@@ -48,10 +55,10 @@ class VoiceSession:
             await self.socket.send(json.dumps({
                 "type": "session.start",
                 "session": {
-                    "model": settings.live_model,
-                    "instructions": self.context.instructions(),
-                    "audio": {"format": {"type": "audio/pcm", "rate": LIVE_RATE}, "output": {"voice": settings.live_voice}},
-                    "delegation": {"type": "responses", "responses": {"model": settings.decision_model}},
+                    "model": self.model,
+                    "instructions": self.instructions or self.context.instructions(),
+                    "audio": {"format": {"type": "audio/pcm", "rate": LIVE_RATE}, "output": {"voice": self.voice}},
+                    "delegation": {"type": "responses", "responses": {"model": self.delegation_model}},
                 },
             }))
             try:
@@ -94,6 +101,8 @@ class VoiceSession:
                 self.socket = None
 
 
+ECHO_LEARN_MS = 300
+HALLUCINATION_MAX_RMS = 1800  # stock phrases are kept only when clearly spoken
 SENTENCE_END = re.compile(r"(?<=[.!?…:;])\s+")
 MARKUP = re.compile(r"[*_`#>\[\]]+")
 
@@ -122,7 +131,7 @@ def is_hallucination(text: str, segment: bytes) -> bool:
     """Whisper invents short stock phrases ("Obrigado.") on noise and echo; drop them unless clearly spoken."""
     normalized = re.sub(r"[^\w\s]", " ", text.lower())
     normalized = " ".join(normalized.split())
-    return normalized in HALLUCINATIONS and rms(segment) < settings.voice_barge_in_rms
+    return normalized in HALLUCINATIONS and rms(segment) < HALLUCINATION_MAX_RMS
 
 
 def speakable(sentence: str) -> str:
@@ -147,6 +156,9 @@ class CascadeVoiceSession:
         self.hear_lock = asyncio.Lock()
         self.speaking_until = 0.0
         self.loud_ms = 0.0
+        self.echo_rms = 0.0
+        self.play_ms = 0.0
+        self.peak_rms = 0.0
         self.closed = False
 
     async def start(self) -> str:
@@ -180,12 +192,27 @@ class CascadeVoiceSession:
         if self.closed:
             return
         pcm = resample_pcm(pcm, rate, CASCADE_RATE)
+        if not self.playing:
+            self.play_ms = 0.0
         if self.playing:
             # Half duplex: the phone plays the agent back into its own microphone, so input
             # heard while speaking is echo unless it is loud and sustained (a real barge-in).
-            self.loud_ms = self.loud_ms + len(pcm) / 16 if rms(pcm) > settings.voice_barge_in_rms else 0
+            # The echo level depends on the phone; learn it while speaking and require speech well above it.
+            level = rms(pcm)
+            self.peak_rms = max(self.peak_rms, level)
+            self.play_ms += len(pcm) / 16
+            threshold = max(settings.voice_barge_in_rms, 3 * self.echo_rms)
+            if self.play_ms <= ECHO_LEARN_MS:  # the first frames of each reply calibrate the echo level
+                self.echo_rms = max(self.echo_rms, level)
+                return
+            if level > threshold:
+                self.loud_ms += len(pcm) / 16
+            else:
+                self.loud_ms = 0
+                self.echo_rms = 0.95 * self.echo_rms + 0.05 * level
             if self.loud_ms < settings.voice_barge_in_ms:
                 return
+            log.info("barge-in: rms %.0f over threshold %.0f (echo %.0f)", level, threshold, self.echo_rms)
             self.interrupt()
             self.segmenter.reset()
         segment = self.segmenter.add(pcm)
@@ -197,6 +224,7 @@ class CascadeVoiceSession:
 
     def interrupt(self) -> None:
         self.loud_ms = 0
+        self.peak_rms = 0.0
         if self.reply and not self.reply.done():
             self.reply.cancel()
         while not self.output.empty():
@@ -212,6 +240,10 @@ class CascadeVoiceSession:
         """Transcribe every utterance in order. This is never cancelled, so nothing said is lost."""
         async with self.hear_lock:
             started = time.perf_counter()
+            if settings.debug_audio_dir:
+                folder = Path(settings.debug_audio_dir)
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / f"{self.session_id}_{time.time():.0f}.wav").write_bytes(wav8(segment))
             heard = await providers.transcribe(wav8(segment), "turn.wav", "audio/wav")
             if not heard or self.closed or is_hallucination(heard, segment):
                 return
@@ -293,8 +325,12 @@ async def providers_tts(text: str) -> tuple[bytes, int]:
     return await piper.synthesize(text)
 
 
-def session_class():
-    return CascadeVoiceSession if settings.voice_provider == "local" else VoiceSession
+def session_class(provider: str | None = None):
+    provider = provider or settings.voice_provider
+    if provider == "haru":
+        from src.services.haru_voice import HaruVoiceSession
+        return HaruVoiceSession
+    return CascadeVoiceSession if provider == "local" else VoiceSession
 
 
 class VoiceRegistry:
@@ -302,10 +338,10 @@ class VoiceRegistry:
         self.sessions: dict[str, VoiceSession | CascadeVoiceSession] = {}
 
     async def activate(self, call_id: str, context: VoiceHandoffContext,
-                       on_event: Callable[[str, str], None] | None = None) -> str:
+                       on_event: Callable[[str, str], None] | None = None, provider: str | None = None) -> str:
         session = self.sessions.get(call_id)
         if session is None:
-            session = session_class()(context, on_event)
+            session = session_class(provider)(context, on_event)
             self.sessions[call_id] = session
         try:
             return await session.start()

@@ -229,3 +229,7 @@ models/
 data/finetune/external/
 data/finetune/mlx/
 data/finetune/all.json
+data/debug_audio/
+
+# Learned phone menu maps and call transcripts
+data/ivr_maps/

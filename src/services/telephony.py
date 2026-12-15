@@ -11,9 +11,9 @@ from src.services.voice import voice_registry
 E164 = re.compile(r"^\+[1-9]\d{7,14}$")
 
 
-async def start_call(destination: str, goal: Goal | str) -> TwilioCall | SipCall:
+async def start_call(destination: str, goal: Goal | str, voice_provider: str | None = None) -> TwilioCall | SipCall:
     if settings.telephony_provider == "sip":
-        return await sip_calls.create(destination, goal)
+        return await sip_calls.create(destination, goal, voice_provider)
     if not E164.fullmatch(destination):
         raise ValueError("destination must be an E.164 phone number")
     return await twilio_calls.create(destination, goal)
@@ -42,6 +42,7 @@ def view(call: TwilioCall | SipCall) -> dict:
     return {
         "call_id": call.id,
         "provider": "sip" if isinstance(call, SipCall) else "twilio",
+        "voice_provider": getattr(call, "voice_provider", "") or settings.voice_provider,
         "twilio_sid": None if isinstance(call, SipCall) else call.sid,
         "destination": call.destination,
         "goal": call.goal.model_dump(),

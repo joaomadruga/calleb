@@ -22,7 +22,10 @@ class Settings(BaseSettings):
     # Providers: "openai" keeps the cloud behaviour; "local" runs on this Mac.
     stt_provider: Literal["openai", "local"] = "openai"
     llm_provider: Literal["openai", "local"] = "openai"
-    voice_provider: Literal["openai", "local"] = "openai"
+    voice_provider: Literal["openai", "local", "haru"] = "openai"
+    haru_model: str = "higurashi-ai/Haru-4B"
+    haru_quantize: int = 8  # 0 keeps bf16 (~10 GB)
+    haru_reference_path: str = ""  # optional WAV (3+ s of speech) for the agent's voice
     telephony_provider: Literal["twilio", "sip"] = "twilio"
 
     # Local speech-to-text (mlx-whisper).
@@ -44,12 +47,36 @@ class Settings(BaseSettings):
     piper_voice_path: str = "models/piper/pt_BR-faber-medium.onnx"
 
     # Turn-taking: silence that ends an utterance in the menu and in conversation.
-    menu_end_silence_ms: int = 500
-    voice_end_silence_ms: int = 500
-    voice_barge_in_ms: int = 240
+    menu_end_silence_ms: int = 700
+    voice_end_silence_ms: int = 600
+    voice_barge_in_ms: int = 200
     # While the agent speaks, quieter input is treated as its own echo and ignored;
     # only speech this loud for VOICE_BARGE_IN_MS interrupts it.
-    voice_barge_in_rms: float = 1800.0
+    voice_barge_in_rms: float = 700.0
+    debug_audio_dir: str = ""
+
+    # Automated test call in the call room: always OpenAI, whatever the providers above say.
+    autotest_transcription_model: str = "whisper-1"
+    autotest_decision_model: str = "gpt-6.2-sol"
+    autotest_reasoning_effort: str = "low"  # the sol models accept low and above
+    autotest_live_model: str = "gpt-live-1"
+    autotest_tts_model: str = "gpt-4o-mini-tts"
+    autotest_representative_voice: str = "marin"  # GPT-Live voice of the representative after you take over
+    autotest_takeover_minutes: int = 5
+
+    # Archil serverless sandboxes (microVMs with the Calleb disk mounted at /mnt/archil).
+    archil_api_key: str = ""
+    archil_region: str = "aws-us-east-1"
+    archil_disk_name: str = "calleb"
+    archil_disk_id: str = ""        # found by name when empty
+    archil_control_url: str = ""    # derived from the region when empty
+    archil_sandbox_after: str = "stop"  # stop, delete or running, when the automated test ends
+    archil_sandbox_ttl_seconds: int = 3600
+
+    # Phone menu maps and call transcripts, as files. Point the folder at an Archil mount to share them.
+    ivr_map_enabled: bool = True
+    ivr_map_dir: str = "data/ivr_maps"
+    ivr_map_max_age_days: float = 30.0
     voice_echo_tail_ms: int = 400
     vad_rms_threshold: float = 500.0
 

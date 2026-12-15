@@ -74,3 +74,9 @@ def test_keys_not_offered_in_the_latest_speech_are_not_pressed():
     assert apply_navigation_policy(goal, "Central de atendimento, bom dia.", repeated).action == "wait"
     assert apply_navigation_policy(goal, "Para entregas, digite quatro.", repeated).digits == "4"
     assert apply_navigation_policy(goal, "Para entregas, digite 4.", repeated).digits == "4"
+
+
+def test_keys_spoken_as_english_words_are_offered():
+    from src.agents.decision import offered
+    assert offered("2", "To change your delivery date, press two. To go back, press nine.")
+    assert not offered("3", "To change your delivery date, press two.")

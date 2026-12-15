@@ -38,8 +38,11 @@ function updateView(nextView, { focus, restore }) {
   }
 }
 
+// #call is the call room; #call/live/<id> and #call/test/<id> reopen a running call after a reload.
+const isCallHash = hash => hash === '#call' || hash.startsWith('#call/');
+
 function syncView(options = {focus:true, restore:false}) {
-  const nextView = location.hash === '#call' ? 'call' : 'overview';
+  const nextView = isCallHash(location.hash) ? 'call' : 'overview';
   if (currentView === nextView && !transition) return;
 
   const version = ++routeVersion;
@@ -80,12 +83,12 @@ document.addEventListener('click', event => {
   const link = event.target.closest('a[href^="#"]');
   if (!link) return;
   const hash = link.getAttribute('href');
-  if (hash !== '#call' && currentView !== 'call') return;
+  if (!isCallHash(hash) && currentView !== 'call') return;
   event.preventDefault();
   navigate(hash);
 });
 document.addEventListener('calleb:setup', () => navigate('#call'));
 window.addEventListener('hashchange', () => syncView({focus:true, restore:true}));
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
-syncView({focus:location.hash === '#call', restore:false});
+syncView({focus:isCallHash(location.hash), restore:false});
 })();

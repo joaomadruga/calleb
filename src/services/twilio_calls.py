@@ -23,6 +23,11 @@ class TwilioCall:
     decisions: list[str] = field(default_factory=list)
     voice_session_id: str | None = None
     conversation: list[str] = field(default_factory=list)
+    route_hint: str = ""
+    route_steps: list[tuple[str, str]] = field(default_factory=list)
+    answered_at: float = 0.0
+    human_at: float = 0.0
+    route_recorded: bool = False
     epoch: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 

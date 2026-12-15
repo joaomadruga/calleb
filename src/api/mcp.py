@@ -1,3 +1,4 @@
+from typing import Any
 from urllib.parse import urlparse
 
 from mcp.server import MCPServer
@@ -7,7 +8,7 @@ from pydantic import BaseModel
 from src.core.config import settings
 from src.core.goal import Goal
 from src.services.demo_calls import demo_calls
-from src.services import telephony
+from src.services import ivr_maps, telephony
 
 
 mcp_server = MCPServer(
@@ -94,6 +95,35 @@ async def hangup_call(call_id: str) -> ActionResult:
     call = find_call(call_id)
     await telephony.hangup(call)
     return ActionResult(call_id=call.id, status="ended")
+
+
+@mcp_server.tool(structured_output=True)
+async def get_ivr_map(destination: str) -> dict[str, Any]:
+    """Read the phone menu routes Calleb learned for a destination and the one it will suggest next time."""
+    return {"destination": destination, "best_route": ivr_maps.ivr_maps.best_route(destination),
+            "routes": ivr_maps.ivr_maps.routes(destination)}
+
+
+@mcp_server.tool(structured_output=True)
+async def list_call_history(destination: str = "", limit: int = 20) -> dict[str, Any]:
+    """List finished calls, newest first, optionally for one destination."""
+    return {"calls": ivr_maps.ivr_maps.logs(destination, min(max(limit, 1), 100))}
+
+
+@mcp_server.tool(structured_output=True)
+async def get_call_history(call_id: str) -> dict[str, Any]:
+    """Read a finished call's full transcript: menu speech, decisions and the voice conversation."""
+    entry = ivr_maps.ivr_maps.log(call_id)
+    if entry is None:
+        raise ValueError("Call log not found")
+    return entry
+
+
+@mcp_server.tool(structured_output=True)
+async def forget_ivr_map(destination: str) -> ActionResult:
+    """Delete the learned routes and stored transcripts of a destination. Only when the user asks."""
+    removed = ivr_maps.ivr_maps.forget(destination)
+    return ActionResult(call_id="", status="deleted", detail=f"Removed {removed} records")
 
 
 @mcp_server.tool(structured_output=True)

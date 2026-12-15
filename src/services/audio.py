@@ -77,16 +77,21 @@ def wav8(payload: bytes) -> bytes:
 class SpeechSegmenter:
     """Energy-based segmentation of 8 kHz PCM16 into utterances."""
 
-    def __init__(self, end_silence_ms: int = 800, min_speech_ms: int = 300, threshold: float = 500.0):
+    def __init__(self, end_silence_ms: int = 800, min_speech_ms: int = 300, threshold: float = 500.0,
+                 preroll_ms: int = 300):
         self.frames = bytearray()
+        self.preroll: list[bytes] = []
         self.silence_ms = 0
         self.speech_ms = 0
         self.end_silence_ms = end_silence_ms
         self.min_speech_ms = min_speech_ms
         self.threshold = threshold
+        self.preroll_ms = preroll_ms
+        self.noise_floor = 0.0
 
     def reset(self) -> None:
         self.frames.clear()
+        self.preroll.clear()
         self.speech_ms = 0
         self.silence_ms = 0
 
@@ -95,14 +100,25 @@ class SpeechSegmenter:
             return None
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
         duration_ms = len(samples) / 8
-        active = float(np.sqrt(np.mean(samples * samples))) > self.threshold
+        level = float(np.sqrt(np.mean(samples * samples)))
+        # Phone lines differ a lot in level: speech is anything well above the line's own noise.
+        active = level > min(self.threshold, max(150.0, 3 * self.noise_floor))
+        if not active and not self.speech_ms:
+            self.noise_floor = level if not self.noise_floor else 0.98 * self.noise_floor + 0.02 * level
         if active:
             self.speech_ms += duration_ms
             self.silence_ms = 0
         elif self.speech_ms:
             self.silence_ms += duration_ms
         if self.speech_ms or active:
+            if self.preroll:  # keep the soft start of the first word, which is below the threshold
+                self.frames.extend(b"".join(self.preroll))
+                self.preroll.clear()
             self.frames.extend(pcm)
+        else:
+            self.preroll.append(pcm)
+            while len(self.preroll) > 1 and sum(len(f) for f in self.preroll) / 16 > self.preroll_ms:
+                self.preroll.pop(0)
         if (self.speech_ms >= self.min_speech_ms and self.silence_ms >= self.end_silence_ms) or len(self.frames) >= 8 * 16000:
             segment = bytes(self.frames)
             self.reset()
