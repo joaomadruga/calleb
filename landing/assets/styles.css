@@ -48,7 +48,7 @@ button, summary { cursor: pointer; }
 .nav > .button { justify-self: end; }
 .nav nav { display: flex; align-items: center; gap: 30px; color: var(--muted); font-size: 14px; }
 .nav nav a { display: inline-flex; align-items: center; min-height: 44px; }
-.wordmark { display: inline-flex; align-items: center; gap: 8px; justify-self: start; font-weight: 650; font-size: 20px; letter-spacing: -.055em; }
+.wordmark { display: inline-flex; align-items: center; gap: 8px; justify-self: start; font-weight: 600; font-size: 20px; letter-spacing: -.055em; }
 .wordmark-icon { flex: none; }
 .wordmark-eyes { transition: transform 100ms var(--ease-out); }
 .button {
@@ -186,7 +186,7 @@ button, summary { cursor: pointer; }
 .setup-character { width: 96px; height: 96px; margin-top: 10px; }
 .call-form { display: grid; gap: 18px; padding: clamp(18px, 4vw, 32px); border: 1px solid var(--line); border-radius: 24px; background: var(--paper); }
 .field { display: grid; gap: 6px; }
-.field label { font-size: 14px; font-weight: 600; }
+.field label { font-size: 14px; font-weight: 500; }
 .field input, .field textarea { width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 12px; padding: 12px 13px; color: var(--ink); background: var(--surface-light); font-size: 16px; }
 .field textarea { min-height: 112px; resize: vertical; }
 .field-note { color: var(--muted); font-size: 12px; }

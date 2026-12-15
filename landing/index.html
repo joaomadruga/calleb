@@ -10,8 +10,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/styles.css">
-  <link rel="stylesheet" href="assets/call.css?v=5">
+  <link rel="stylesheet" href="assets/styles.css?v=2">
+  <link rel="stylesheet" href="assets/call.css?v=7">
   <script src="assets/speech/clips.js?v=1" defer></script>
   <script src="js/audio.js?v=5" defer></script>
   <script src="js/mascot.js" defer></script>
@@ -35,7 +35,7 @@
     <a class="button button-dark" id="tryCall" href="#call">Try a call <span aria-hidden="true">↗</span></a>
     <div class="workspace-nav" id="workspaceNav" hidden>
       <span class="workspace-mode">Call room</span>
-      <button type="button" class="button history-trigger" id="showHistory"><svg width="18" height="18" fill="currentColor" aria-hidden="true"><use href="#ph-clock-counter-clockwise"/></svg>History</button>
+      <button type="button" class="button history-trigger" id="showHistory" aria-haspopup="dialog" aria-controls="historyDialog"><svg width="18" height="18" fill="currentColor" aria-hidden="true"><use href="#ph-clock-counter-clockwise"/></svg>History</button>
     </div>
   </header>
 
