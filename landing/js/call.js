@@ -62,6 +62,10 @@ let setupError = '';
 let attachmentMessage = '';
 const steps = ['Contact', 'Goal', 'Documents', 'Phone'];
 const terminalStatuses = new Set(['completed', 'ended', 'failed', 'busy', 'no-answer', 'canceled']);
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let roomMascot;
+let mascotFrame;
+let speechCueTimer;
 const documentsLimit = 1024 * 1024;
 const contextLimit = 2000;
 const sessionLabels = {
@@ -74,7 +78,36 @@ const sessionLabels = {
   missed:['Callback missed', 'The representative is still on the original line. You can retry now.', 'wait'],
   joined:['You’re connected', 'You’re speaking with the representative. Calleb has stepped back.', 'idle']
 };
-const avatar = '<div class="agent-avatar" aria-hidden="true"><span class="wave"><i></i><i></i><i></i><i></i><i></i></span></div>';
+function drawRoomMascot(previous) {
+  const slot = stage.querySelector('.agent-avatar');
+  if (previous && slot) slot.replaceWith(previous);
+  const host = previous || slot;
+  if (!host) return;
+  const mode = call?.recap ? 'idle' : call?.real && call.phase === 'talking' && !call.agentSpoke
+    ? 'wait' : sessionLabels[call?.phase]?.[2] || 'idle';
+  if (!roomMascot || roomMascot.svg.parentElement !== host) {
+    roomMascot = createMascot(host, {mode});
+    roomMascot.setTracking(false);
+  }
+  roomMascot.setMode(mode);
+  syncMascotMotion();
+}
+
+function syncMascotMotion() {
+  cancelAnimationFrame(mascotFrame);
+  if (!roomMascot?.svg.isConnected || callView.hidden || document.hidden) return;
+  if (reducedMotion.matches || !call || call.recap) {
+    roomMascot.drawStill();
+    return;
+  }
+  let previousTime;
+  function frame(now) {
+    roomMascot.tick(previousTime === undefined ? 0 : (now - previousTime) / 1000);
+    previousTime = now;
+    mascotFrame = requestAnimationFrame(frame);
+  }
+  mascotFrame = requestAnimationFrame(frame);
+}
 
 function action(id, label, style = 'plain') {
   return `<button type="button" class="btn btn-${style}" data-action="${id}">${label}</button>`;
@@ -86,11 +119,10 @@ draft = freshDraft();
 
 function agentTile() {
   const phase = call?.phase;
-  const speaking = phase === 'talking' && !call.recap && (!call.real || call.agentSpoke);
   const status = call?.recap ? 'Call ended' : sessionLabels[phase]?.[0] || 'Ready when you are';
   const detail = !call?.recap && !call?.real && sessionLabels[phase]?.[1];
   return `<section class="stage-tile" aria-label="Agent">
-    <div class="agent-content" ${speaking ? 'data-speaking' : ''}>${avatar}<h2>Calleb</h2><p>${esc(status)}</p>${detail ? `<p>${esc(detail)}</p>` : ''}</div>
+    <div class="agent-content"><div class="agent-avatar" aria-hidden="true" data-room-position="agent"></div><h2>Calleb</h2><p>${esc(status)}</p>${call ? `<p class="agent-detail">${esc(detail || '')}</p>` : ''}</div>
     <span class="tile-meta">Agent</span>
   </section>`;
 }
@@ -166,7 +198,7 @@ function setup() {
       <h1 id="workspaceHeading" tabindex="-1">${title}</h1><p class="panel-intro">${description}</p>
       <div class="step-content"><fieldset class="step-fields" ${inFlight ? 'disabled' : ''}>${fields}</fieldset></div>
       <p class="field-error" data-setup-error role="status" ${setupError ? '' : 'hidden'}>${esc(setupError)}</p>
-      <footer class="form-footer">
+      <footer class="form-footer" data-room-position="setup-actions">
         ${step === 0 ? samplesMenu() : `<button class="btn btn-plain" type="button" data-action="back" ${inFlight ? 'disabled' : ''}>← Back</button>`}
         <button class="btn btn-primary" type="submit" ${inFlight ? 'disabled' : ''}>${submitLabel()}</button>
       </footer>
@@ -188,7 +220,7 @@ function controls() {
   }
   if (call.phase === 'callback') return action('answer', 'Answer simulated callback', 'primary') + action('miss', 'Miss callback', 'dark') + end;
   if (call.phase === 'joined') return action('resolved', 'Finish as resolved', 'primary') + end;
-  if (call.ending) return '<button type="button" class="btn btn-end" disabled>Ending call…</button>';
+  if (call.ending) return '<button type="button" class="btn btn-end" data-action="end" disabled>Ending call…</button>';
   return end;
 }
 
@@ -204,7 +236,7 @@ function recap() {
 }
 
 function timelineList(entries) {
-  return `<ol class="events call-timeline" aria-label="Call timeline" tabindex="0">${entries.map(entry => {
+  return `<ol class="events call-timeline" aria-label="Call timeline">${entries.map(entry => {
     const time = Number.isFinite(entry.at) ? `<time>${clock(entry.at)}</time>` : '';
     const [title, detail] = entry.kind === 'event' ? [entry.title, entry.detail] : [entry.who, entry.text];
     return `<li class="event"><div><strong>${esc(title)}</strong>${detail ? `<p>${esc(detail)}</p>` : ''}</div>${time}</li>`;
@@ -215,16 +247,16 @@ function session() {
   const showActivity = activityView === 'activity';
   return `<main class="shell room"><div class="wrap">
     <div class="room-subhead"><h1 id="workspaceHeading" tabindex="-1">${esc(call.name)}</h1>
-      <div><span class="status ${call.recap ? 'idle' : ''}">${call.recap ? 'Ended' : call.real ? 'Live call' : 'Simulated call'}</span>
+      <div class="room-call-state"><span class="status ${call.recap ? 'idle' : ''}">${call.recap ? 'Ended' : call.real ? 'Live call' : 'Simulated call'}</span>
       <time class="time timer" aria-label="Elapsed call time">${clock(elapsed())}</time></div></div>
-    <div class="layout room-layout">
+    <div class="layout room-layout session-layout">
       ${agentTile()}
       <section class="panel activity-panel" aria-label="Call activity">
         <div class="activity-bar" role="group" aria-label="Call details">
           <button type="button" class="btn btn-plain" data-action="activity" aria-pressed="${showActivity}">Activity</button>
           <button type="button" class="btn btn-plain" data-action="brief" aria-pressed="${!showActivity}">Call brief</button>
         </div>
-        <div data-activity ${showActivity ? '' : 'hidden'}>${call.recap ? recap() : ''}${timelineList(call.timeline)}</div>
+        <div class="activity-scroll" data-activity tabindex="0" aria-label="Activity and recap" ${showActivity ? '' : 'hidden'}>${call.recap ? recap() : ''}${timelineList(call.timeline)}</div>
         <div data-brief ${showActivity ? 'hidden' : ''}>${brief(call)}</div>
       </section>
     </div>
@@ -237,30 +269,76 @@ function elapsed() {
   return call?.recap ? call.seconds : Math.max(0, Math.floor((Date.now() - (call?.started ?? Date.now())) / 1000));
 }
 
+const positionedElements = '[data-room-position], .room-controls [data-action]';
+const positionKey = element => element.dataset.roomPosition || element.dataset.action;
+
+function animatePositions(before) {
+  const moves = [];
+  for (const element of stage.querySelectorAll(positionedElements)) {
+    const from = before.get(positionKey(element));
+    if (!from) continue;
+    const to = element.getBoundingClientRect();
+    const x = from.left - to.left;
+    const y = from.top - to.top;
+    if (Math.abs(x) > .5 || Math.abs(y) > .5) moves.push({element, x, y});
+  }
+  for (const {element, x, y} of moves) {
+    element.animate([{translate:`${x}px ${y}px`}, {translate:'0px 0px'}],
+      {duration:200, easing:'cubic-bezier(.23,1,.32,1)'});
+  }
+}
+
 function render({focus = false, motion = false, direction = ''} = {}) {
+  const previousAvatar = stage.querySelector('.agent-avatar');
+  const previousStatus = stage.querySelector('.agent-content p')?.textContent;
+  const previousActions = [...stage.querySelectorAll('.room-controls [data-action]')].map(button => button.dataset.action);
+  const before = !callView.hidden && !reducedMotion.matches
+    ? new Map([...stage.querySelectorAll(positionedElements)].map(element => [positionKey(element), element.getBoundingClientRect()]))
+    : new Map();
   const active = document.activeElement;
   const oldAction = stage.contains(active) && active.dataset.action;
   const previousTimeline = stage.querySelector('.call-timeline');
   const previousCount = previousTimeline?.children.length ?? 0;
-  const scroll = previousTimeline?.scrollTop ?? 0;
-  const nearLatest = !previousTimeline || previousTimeline.scrollHeight - previousTimeline.clientHeight - scroll < 24;
-  const preserveActivity = previousTimeline?.contains(active);
+  const enteringRecap = call?.recap && !stage.querySelector('.room-recap');
+  const previousPanel = stage.querySelector('.activity-scroll:not([hidden])');
+  const scroll = previousPanel?.scrollTop ?? 0;
+  const nearLatest = !previousPanel || previousPanel.scrollHeight - previousPanel.clientHeight - scroll < 24;
+  const focusedPanel = previousPanel?.contains(active);
   stage.innerHTML = call ? session() : setup();
+  const panel = stage.querySelector('.activity-scroll:not([hidden])');
   const timeline = stage.querySelector('.call-timeline');
-  if (timeline) {
-    timeline.scrollTop = nearLatest ? timeline.scrollHeight : scroll;
-    if (motion && previousTimeline && nearLatest && timeline.children.length > previousCount) {
+  if (panel) {
+    panel.scrollTop = scroll;
+    if (activityView === 'activity' && (nearLatest || enteringRecap)) {
+      panel.scrollTo({
+        top:enteringRecap ? 0 : panel.scrollHeight,
+        behavior:motion && previousPanel && !reducedMotion.matches ? 'smooth' : 'instant'
+      });
+    }
+    if (activityView === 'activity' && motion && previousTimeline && nearLatest && timeline.children.length > previousCount) {
       timeline.lastElementChild.dataset.enter = 'event';
     }
   }
   if (direction) stage.querySelector('#setupForm').dataset.enter = direction;
   else if (motion && !previousTimeline) stage.querySelector('.room').dataset.enter = 'room';
-  if (preserveActivity && timeline && !focus) timeline.focus({preventScroll:true});
+  if (motion && previousTimeline) {
+    const status = stage.querySelector('.agent-content p');
+    if (status.textContent !== previousStatus) status.dataset.enter = 'phase';
+    for (const button of stage.querySelectorAll('.room-controls [data-action]')) {
+      if (!previousActions.includes(button.dataset.action)) button.dataset.enter = 'phase';
+    }
+  }
+  if (focusedPanel && panel && !focus) panel.focus({preventScroll:true});
   if (!callView.hidden && (focus || oldAction)) {
     const target = !focus && oldAction ? stage.querySelector(`[data-action="${oldAction}"]`) : null;
     (target || $('workspaceHeading'))?.focus({preventScroll:true});
-    if (focus && $('workspaceHeading').getBoundingClientRect().top < 0) window.scrollTo(0, 0);
+    if (focus && !previousTimeline && $('workspaceHeading').getBoundingClientRect().top < 0) {
+      window.scrollTo(0, 0);
+      before.clear();
+    }
   }
+  drawRoomMascot(previousAvatar);
+  if (before.size) animatePositions(before);
 }
 function log(title,detail='') { call.timeline.push({kind:'event',title,detail,at:elapsed()}); }
 function line(who,text) { call.timeline.push({kind:'message',who,text,at:elapsed()}); }
@@ -278,6 +356,7 @@ function later(ms,fn) {
 }
 function finish(status,title,summary,next,reference='') {
   clearTimeout(pending);
+  clearTimeout(speechCueTimer);
   log('Call ended');
   call.seconds = elapsed();
   call.recap = {status,title,summary,next,reference};
@@ -421,7 +500,15 @@ function updateRealCall(active, snapshot) {
     const speaker = separator < 0 ? null : speakers[entry.slice(0, separator)];
     line(speaker || 'Conversation', speaker ? entry.slice(separator + 2) : entry);
   }
-  active.agentSpoke = conversation.some(entry => entry.startsWith('agent: '));
+  if (conversation.some(entry => entry.startsWith('agent: '))) {
+    active.agentSpoke = true;
+    clearTimeout(speechCueTimer);
+    speechCueTimer = setTimeout(() => {
+      if (call !== active || active.recap) return;
+      active.agentSpoke = false;
+      drawRoomMascot();
+    }, 900);
+  }
   active.snapshot = snapshot;
   if (ended) {
     const notes = {
@@ -533,8 +620,8 @@ function takeAction(id) {
     stage.querySelector('[data-brief]').hidden = id !== 'brief';
     stage.querySelectorAll('.activity-bar button').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.action === id)));
     if (id === 'activity') {
-      const timeline = stage.querySelector('.call-timeline');
-      timeline.scrollTop = timeline.scrollHeight;
+      const panel = stage.querySelector('[data-activity]');
+      panel.scrollTop = panel.scrollHeight;
     }
     return;
   }
@@ -577,7 +664,10 @@ document.addEventListener('calleb:setup', ({detail}) => {
 });
 document.addEventListener('calleb:viewchange', () => {
   if (callView.hidden && historyDialog.open) historyDialog.close();
+  syncMascotMotion();
 });
+document.addEventListener('visibilitychange', syncMascotMotion);
+reducedMotion.addEventListener('change', syncMascotMotion);
 
 stage.addEventListener('animationend', event => {
   if (['room-enter', 'room-fade'].includes(event.animationName)) event.target.removeAttribute('data-enter');
