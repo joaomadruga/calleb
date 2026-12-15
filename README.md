@@ -39,6 +39,8 @@ docker run --rm -p 8000:8000 --env-file .env calleb
 
 Open [http://localhost:8000](http://localhost:8000) for the landing page or [http://localhost:8000/demo](http://localhost:8000/demo) for the Call Lab with `DEMO_ENABLED=true`. The landing page is also available at the root URL when you run Uvicorn directly.
 
+**Set up a call** opens the call room. Use a sample for a simulated call, or select **Real call** and enter the configured `CALL_CONTROL_TOKEN` to dial through the API. The room polls call status and shows the agent’s decisions and available transcripts. Attach UTF-8 TXT, Markdown, or CSV files to include short excerpts in a real call’s context. Simulation history is stored in the browser. Real-call credentials and transcripts stay out of that history.
+
 The narrated simulation plays the saved MP3s in `landing/assets/speech` and falls back to browser speech if a clip is unavailable. The local speech service in `src/api/demo_tts.py` can generate replacement clips using `OPENAI_API_KEY`.
 
 To preview the landing by itself on port 5173, run:

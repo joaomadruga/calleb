@@ -15,7 +15,7 @@ var CUP_X = 45.6, CUP_T = 14.4, CUP_D = 28.8, CUP_R = 7.2;
 var MIC_W = 4.2, CAP_W = 9.6;
 var MIC_P0 = [-45.6, 7.2, 0], MIC_P1 = [-38.4, 21.6, 14], MIC_P2 = [-16.8, 21.6, 25.5], MIC_P3 = [-3.6, 21.6, 31.05];
 var MIC_REST = -11, MIC_MIN = -6, MIC_MAX = 0, MIC_BREATH = 1.5;   // rest: capsule crossing the chin edge; gestures only lower it from there
-var COLOR = '#E7114D';
+var COLOR = 'var(--brand, #E7114D)';
 var TAU = Math.PI * 2, RAD = Math.PI / 180;
 
 var T_BLINK = 0.26, T_CLOSE = 0.117, T_EXPR = 0.28, T_BRIDGE = 0.35;
