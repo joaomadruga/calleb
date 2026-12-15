@@ -25,7 +25,7 @@ const cases = {
 const $ = id => document.getElementById(id);
 const escapeChars = {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => escapeChars[char]);
-const clock = seconds => [Math.floor(seconds / 60), seconds % 60].map(value => String(value).padStart(2,'0')).join(':');
+const clock = seconds => [Math.floor(seconds / 60), Math.floor(seconds % 60)].map(value => String(value).padStart(2,'0')).join(':');
 const storageKey = 'calleb-simulation-prototype-v1';
 const historyDialog = $('historyDialog');
 const callView = $('callView');
@@ -313,6 +313,7 @@ function controls() {
   if (call.recap) return action('new', 'New call', 'primary');
   if (call.autotest) {
     const sound = action('sound', autotestSound.on ? 'Mute audio' : 'Play audio', 'dark');
+    if (call.stopping) return action('end', 'Saving long-term memory to Archil…', 'end', true) + sound;
     if (call.takenOver) return action('mic', mic.muted ? 'Unmute mic' : 'Mute mic', 'primary') + action('end', 'Stop test', 'end') + sound;
     const takeover = call.phase === 'talking' ? action('takeover', 'Take over', 'primary')
       : action('takeover', 'Take over · available once a representative answers', 'primary', true);
@@ -749,8 +750,8 @@ async function endRealCall() {
 // Each server event names who acted and which model it used, so the room shows every step explicitly.
 const autotestActors = {
   system:'Test', ivr:'Phone menu', whisper:'Whisper', decision:'Decision', keypad:'Keypad', takeover:'Takeover', you:'You',
-  sandbox:'Archil sandbox',
-  representative:'Representative', voice:'Voice agent', agent:'Calleb', check:'Escalation check',
+  sandbox:'Archil sandbox', memory:'Memory',
+  representative:'Ana · representative', voice:'Calleb · voice agent', agent:'Calleb', check:'Escalation check',
   escalation:'Escalated', error:'Problem'
 };
 function autotestEntry(event) {
@@ -805,7 +806,8 @@ async function revealSteps(active) {
     if (event.actor === 'takeover') { active.takenOver = true; active.phase = 'joined'; }
     render({motion:true});
     if (['ivr', 'representative', 'agent', 'escalation', 'you', 'takeover'].includes(event.actor)) refreshSummary(active);
-    if (event.audio) await playClip(active, event.audio);
+    if (event.audio && !active.stopping) await playClip(active, event.audio);
+    else if (active.stopping) await pause(event.actor === 'memory' ? 700 : 120);
     else await pause(event.actor === 'sandbox' ? 1400 : ['whisper', 'decision', 'check', 'escalation'].includes(event.actor) ? 900 : 550);
   }
   active.revealing = false;
@@ -917,6 +919,7 @@ async function takeOver() {
     active.warning = error.name === 'NotAllowedError' ? 'Allow microphone access to take over.' : error.message;
   }
   if (call === active) render({motion:true});
+  if (call === active && active.takenOver) playJoinIntro(true);
 }
 
 // The URL names the running call, so a reload (F5) reopens it: #call/live/<id> or #call/test/<id>.
@@ -955,7 +958,7 @@ async function restoreCall() {
       active.started = Date.now() - (run.events.at(-1)?.at || 0) * 1000;
       if (run.summary) active.summary = run.summary;
       call = active;
-      if (run.status !== 'running') {
+      if (!['running', 'saving'].includes(run.status)) {
         active.ended = autotestRecap(run);
         revealSteps(active);
       } else {
@@ -1014,11 +1017,11 @@ async function startAutotest() {
 }
 // Cinematic "Calleb joins the call" intro, shown once when an automated test starts.
 // Lives outside the stage so re-renders underneath do not restart it.
-function playJoinIntro() {
+function playJoinIntro(handoff = false) {
   if (reducedMotion.matches) return;
   callView.querySelector('.join-intro')?.remove();
   const intro = document.createElement('div');
-  intro.className = 'join-intro';
+  intro.className = `join-intro${handoff ? ' is-handoff' : ''}`;
   intro.setAttribute('aria-hidden', 'true');
   intro.innerHTML = `<div class="ji-grid"></div><div class="ji-glow"></div>
     <div class="ji-scene">
@@ -1026,13 +1029,14 @@ function playJoinIntro() {
         <div class="ji-orb"><span class="ji-eye"></span><span class="ji-eye"></span></div><b>Calleb</b></div>
       <div class="ji-link"><span class="ji-line"></span><span class="ji-packet"></span><span class="ji-packet p2"></span><span class="ji-packet p3"></span>
         <span class="ji-wave">${'<i></i>'.repeat(9)}</span></div>
-      <div class="ji-node ji-line-node"><span class="ji-ring"></span>
-        <div class="ji-phone"><svg viewBox="0 0 24 24"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1A17 17 0 0 1 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1z"/></svg></div><b>QuickShip line</b></div>
+      ${handoff ? `<div class="ji-node ji-line-node ji-you-node"><span class="ji-ring"></span><span class="ji-ring r2"></span>
+        <div class="ji-you">You</div><b>Your mic</b></div>` : `<div class="ji-node ji-line-node"><span class="ji-ring"></span>
+        <div class="ji-phone"><svg viewBox="0 0 24 24"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1A17 17 0 0 1 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1z"/></svg></div><b>QuickShip line</b></div>`}
     </div>
-    <div class="ji-captions"><span class="c1">Dialing the line…</span><span class="c2">Connecting</span>
-      <span class="c3"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 7"/></svg>Calleb joined the call</span></div>`;
+    <div class="ji-captions"><span class="c1">${handoff ? 'Calleb is handing over…' : 'Dialing the line…'}</span><span class="c2">${handoff ? 'Opening your mic' : 'Connecting'}</span>
+      <span class="c3"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 7"/></svg>${handoff ? 'You’re on the call' : 'Calleb joined the call'}</span></div>`;
   callView.append(intro);
-  playJoinTones();
+  playJoinTones(!handoff);
   intro.addEventListener('animationend', event => { if (event.animationName === 'ji-out') intro.remove(); });
   setTimeout(() => intro.remove(), 6000);
 }
@@ -1052,7 +1056,7 @@ function autotestRecap(run) {
 }
 // "Tu… tu… tu…" ringback while the intro dials, then a soft two-note chime when Calleb joins.
 // Synthesized with Web Audio, so there is no file to load; follows the test's mute button.
-function playJoinTones() {
+function playJoinTones(ring = true) {
   if (!autotestSound.on || !window.AudioContext) return;
   const context = new AudioContext();
   const out = context.createGain();
@@ -1076,7 +1080,8 @@ function playJoinTones() {
     }
   };
   // Three classic 425 Hz beeps, like a phone line ringing.
-  for (const start of [.45, 1.25, 2.05]) tone(start, .42, [425], .1);
+  if (ring) for (const start of [.45, 1.25, 2.05]) tone(start, .42, [425], .1);
+  else for (const start of [.6, 1.5]) tone(start, .12, [520], .05, 'triangle');  // soft "transferring" blips
   // Connected: a quick rising chime.
   tone(2.8, .16, [660, 1320], .06, 'triangle');
   tone(2.95, .32, [880, 1760], .06, 'triangle');
@@ -1092,7 +1097,7 @@ function watchAutotest(active) {
       active.pending.push(...run.events.slice(active.seen));
       active.seen = run.events.length;
       if (active.warning) { active.warning = ''; render(); }
-      if (run.status !== 'running') {
+      if (!['running', 'saving'].includes(run.status)) {
         active.ended = autotestRecap(run);
       }
       revealSteps(active);
@@ -1118,8 +1123,17 @@ async function stopAutotest() {
   clearTimeout(pending);
   stopClips(active);
   stopMic();
-  try { await callRequest(`/autotests/${encodeURIComponent(active.id)}/stop`, active.token, {method:'POST'}); } catch {}
-  if (call === active && !active.recap) finish('Stopped', 'You stopped the test', 'See the activity for the steps that ran.', '');
+  if (active.stopping) return;
+  // The server saves long-term memory to Archil after the call ends: keep polling so the activity shows it.
+  active.stopping = true;
+  active.ending = true;
+  render();
+  try { await callRequest(`/autotests/${encodeURIComponent(active.id)}/stop`, active.token, {method:'POST'}); }
+  catch {
+    if (call === active && !active.recap) finish('Stopped', 'You stopped the test', 'See the activity for the steps that ran.', '');
+    return;
+  }
+  if (call === active && !active.recap) watchAutotest(active);
 }
 
 // Real calls are stored on the server (transcripts and learned menu routes); simulations stay in this browser.

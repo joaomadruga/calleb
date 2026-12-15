@@ -57,7 +57,12 @@ class TwilioCalls:
     async def create(self, destination: str, goal: Goal | str) -> TwilioCall:
         auth = self.credentials()
         call = TwilioCall(id=uuid4().hex, destination=destination, goal=Goal.from_value(goal))
+        from src.services import memory
+        call.goal = await memory.recall(call.goal, destination)
         self.calls[call.id] = call
+        from src.agents.context import VoiceHandoffContext
+        from src.services.voice import voice_registry
+        voice_registry.prewarm(call.id, VoiceHandoffContext(goal=call.goal, latest_transcript=""))
         url = f"https://api.twilio.com/2010-04-01/Accounts/{settings.twilio_account_sid}/Calls.json"
         try:
             async with httpx.AsyncClient(timeout=30) as client:

@@ -7,10 +7,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
     openai_api_key: str = ""
     call_control_token: str = ""
-    live_model: str = "gpt-realtime-2.1-mini"  # gpt-live-* uses GPT-Live, gpt-realtime-* the Realtime API
+    live_model: str = "gpt-realtime-2.1"  # gpt-live-* uses GPT-Live, gpt-realtime-* the Realtime API
     realtime_transcription_model: str = "whisper-1"
     realtime_silence_ms: int = 600
-    live_voice: str = "marin"
+    live_voice: str = "cedar"  # male; the Realtime API recommends marin (female) and cedar (male)
     decision_model: str = "gpt-6-luna"
     transcription_model: str = "whisper-1"
     twilio_account_sid: str = ""
@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     autotest_transcription_model: str = "whisper-1"
     autotest_decision_model: str = "gpt-6.2-sol"
     autotest_reasoning_effort: str = "low"  # the sol models accept low and above
-    autotest_live_model: str = "gpt-realtime-2.1-mini"
+    autotest_live_model: str = "gpt-realtime-2.1"
     autotest_tts_model: str = "gpt-4o-mini-tts"
     autotest_representative_voice: str = "marin"  # GPT-Live voice of the representative after you take over
     autotest_takeover_minutes: int = 5

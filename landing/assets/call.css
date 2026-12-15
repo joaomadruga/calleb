@@ -423,7 +423,7 @@ small { font-size: 12px; }
    newest event                                = brand rose */
 .call-timeline .event { --tone: #8a8a92; --tone-bg: #3a3a40; --tone-text: #f1f1f4; position: relative; }
 .event:is([data-actor="ivr"], [data-actor="whisper"], [data-actor="representative"]) { --tone: #7fb2ff; --tone-bg: #1e3352; --tone-text: #d6e7ff; }
-.event:is([data-actor="decision"], [data-actor="check"], [data-actor="keypad"], [data-actor="agent"], [data-actor="voice"]) { --tone: #f2c46d; --tone-bg: #46371a; --tone-text: #ffe6b3; }
+.event:is([data-actor="decision"], [data-actor="check"], [data-actor="keypad"], [data-actor="agent"], [data-actor="voice"], [data-actor="memory"], [data-actor="sandbox"]) { --tone: #f2c46d; --tone-bg: #46371a; --tone-text: #ffe6b3; }
 .event:is([data-actor="escalation"], [data-actor="error"]) { --tone: #ff9a5c; --tone-bg: #5a2e14; --tone-text: #ffdcc4; }
 .call-timeline .event .actor-tag { background: var(--tone-bg); color: var(--tone-text); }
 .call-timeline .event::before { background: var(--tone); box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone) 18%, transparent); }
@@ -635,6 +635,33 @@ button.audio-tag[aria-busy="true"] { opacity: .6; }
 
 .call-btn[data-action="takeover"]:disabled { animation: none; background: #2c2b30; color: #8fe3a8; opacity: .55; cursor: not-allowed; }
 .call-btn[data-action="takeover"]:disabled:hover { transform: none; background: #2c2b30; }
+
+/* ── Handoff intro: same scene as dialing, in the takeover green ───────── */
+.join-intro.is-handoff { background: radial-gradient(ellipse at 50% 45%, #14231af2, #0a0d0bfa 70%); }
+.join-intro.is-handoff .ji-glow { background: radial-gradient(circle, #8fe3a855, transparent 65%); }
+.join-intro.is-handoff .ji-you-node .ji-ring { border-color: #8fe3a8; }
+.join-intro.is-handoff .ji-agent .ji-orb { animation: ji-float 2.4s ease-in-out .8s infinite alternate, ji-step-back 1s cubic-bezier(.22, 1, .36, 1) 2.75s both; }
+.join-intro .ji-you {
+  position: relative; z-index: 1; width: clamp(76px, 11vmin, 104px); aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center;
+  background: radial-gradient(circle at 35% 30%, #c9f7d6, #8fe3a8 45%, #3f8f5a); color: #0d2414; font-size: 22px; font-weight: 700; letter-spacing: -.03em;
+  box-shadow: 0 0 0 1px #ffffff22 inset, 0 18px 50px -10px #8fe3a899;
+  animation: ji-you-connect .9s cubic-bezier(.22, 1, .36, 1) 2.75s both;
+}
+.join-intro.is-handoff .ji-packet { box-shadow: 0 0 12px 3px #8fe3a8; }
+.join-intro.is-handoff .ji-line { animation: ji-draw .8s cubic-bezier(.22, 1, .36, 1) .55s forwards, ji-solid-green .5s ease 2.75s forwards; }
+.join-intro.is-handoff .c3 svg { background: #8fe3a8; stroke: #0d2414; }
+@keyframes ji-solid-green { to { background: linear-gradient(90deg, #8fe3a8, #d4ffe0, #8fe3a8); box-shadow: 0 0 14px #8fe3a8; opacity: .4; } }
+@keyframes ji-step-back { to { scale: .82; opacity: .55; filter: saturate(.4); } }
+@keyframes ji-you-connect { 0% { scale: 1; } 35% { scale: 1.18; box-shadow: 0 0 0 12px #8fe3a833, 0 18px 60px -6px #8fe3a8cc; } 100% { scale: 1; } }
+
+/* ── Activity cards: square corners ────────────────────────────────────── */
+.call-timeline .event,
+.autotest-layout .call-timeline .event,
+.autotest-layout .call-timeline .event:first-child,
+.autotest-layout .event[data-enter="event"],
+.event:is([data-actor="escalation"], [data-actor="error"]) { border-radius: 0; }
+.autotest-layout .call-timeline .event::after { border-radius: 0; }
+
 } /* end @scope (#callView) */
 
 /* Outside #callView: page chrome and the history dialog. */

@@ -23,7 +23,7 @@ from websockets.asyncio.client import connect
 
 from src.agents.context import VoiceHandoffContext
 from src.agents.decision import decide, transcribe_audio
-from src.services import ivr_maps
+from src.services import ivr_maps, memory
 from src.core.config import settings
 from src.core.goal import Goal
 from src.services.audio import SpeechSegmenter, mulaw_to_pcm, pcm_to_mulaw, wav8
@@ -246,7 +246,10 @@ class SipCalls:
                                                  threshold=settings.vad_rms_threshold),
                        voice_provider=voice_provider or settings.voice_provider)
         call.route_hint = await asyncio.to_thread(ivr_maps.hint_for, destination)
+        call.goal = await memory.recall(call.goal, destination)
         self.calls[call.id] = call
+        # Open the voice connection now, so switching from the menu to a person only sends the context.
+        voice_registry.prewarm(call.id, VoiceHandoffContext(goal=call.goal, latest_transcript=""), call.voice_provider)
         if call.voice_provider == "haru":  # load the realtime model while the menu is navigated
             from src.services import haru_voice
             self.spawn(call, haru_voice.preload())
@@ -464,6 +467,7 @@ class SipCalls:
             seconds = call.human_at - call.answered_at if call.human_at else None
             await asyncio.to_thread(ivr_maps.record_call, call, call.route_steps,
                                     bool(call.human_at), seconds)
+            asyncio.create_task(memory.remember_call(call))
         await voice_registry.close(call.id)
         for task in list(call.tasks):
             if task is not asyncio.current_task():

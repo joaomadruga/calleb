@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from src.agents.context import VoiceHandoffContext
 from src.agents.decision import decide, transcribe_audio
 from src.core.config import settings
-from src.services import ivr_maps
+from src.services import ivr_maps, memory
 from src.services.autotest import autotests
 from src.core.goal import Goal
 from src.services.audio import SpeechSegmenter, mulaw_to_pcm, pcm_to_mulaw, resample_pcm, wav8
@@ -333,6 +333,7 @@ async def twilio_status(call_id: str, request: Request):
             call.route_recorded = True
             seconds = call.human_at - call.answered_at if call.human_at else None
             await asyncio.to_thread(ivr_maps.record_call, call, call.route_steps, bool(call.human_at), seconds)
+            asyncio.create_task(memory.remember_call(call))
     return {"ok": True}
 
 

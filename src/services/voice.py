@@ -159,6 +159,12 @@ class RealtimeSession(VoiceSession):
         audio = resample_pcm(pcm, rate, LIVE_RATE)
         await self.socket.send(json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(audio).decode()}))
 
+    async def set_context(self, context: VoiceHandoffContext) -> None:
+        """Swap in the full call context on a session opened early (session.update can change instructions)."""
+        self.context = context
+        await self.socket.send(json.dumps({"type": "session.update", "session": {
+            "type": "realtime", "instructions": self.instructions or context.instructions()}}))
+
     async def speak_first(self) -> None:
         """The Realtime API answers turns; a response.create makes it talk before anyone speaks."""
         await self.socket.send(json.dumps({"type": "response.create"}))
@@ -426,10 +432,32 @@ def session_class(provider: str | None = None):
 class VoiceRegistry:
     def __init__(self):
         self.sessions: dict[str, VoiceSession | CascadeVoiceSession] = {}
+        self.warm: dict[str, asyncio.Task] = {}  # Realtime sessions opened at the start of a call
+
+    def prewarm(self, call_id: str, context: VoiceHandoffContext, provider: str | None = None) -> None:
+        """Open the OpenAI Realtime connection while the menu is navigated; the handoff then only sends context."""
+        if (provider or settings.voice_provider) != "openai" or not settings.live_model.startswith("gpt-realtime"):
+            return
+        session = RealtimeSession(context)
+        task = asyncio.create_task(session.start())
+        task.session = session
+        task.add_done_callback(lambda t: log.warning("Voice prewarm failed: %s", t.exception())
+                               if not t.cancelled() and t.exception() else None)
+        self.warm[call_id] = task
 
     async def activate(self, call_id: str, context: VoiceHandoffContext,
                        on_event: Callable[[str, str], None] | None = None, provider: str | None = None) -> str:
         session = self.sessions.get(call_id)
+        warm = self.warm.pop(call_id, None)
+        if session is None and warm is not None:
+            try:
+                await warm
+                session = warm.session
+                await session.set_context(context)
+                self.sessions[call_id] = session
+                log.info("Voice handoff for %s reused the prewarmed Realtime session", call_id)
+            except Exception:
+                session = None  # fall back to opening a new session
         if session is None:
             session = session_class(provider)(context, on_event)
             self.sessions[call_id] = session
@@ -441,6 +469,10 @@ class VoiceRegistry:
             raise
 
     async def close(self, call_id: str) -> None:
+        warm = self.warm.pop(call_id, None)
+        if warm is not None:
+            warm.cancel()
+            await getattr(warm, "session", None).close() if getattr(warm, "session", None) else None
         session = self.sessions.pop(call_id, None)
         if session:
             await session.close()

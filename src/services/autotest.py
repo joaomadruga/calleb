@@ -24,7 +24,7 @@ from src.agents.decision import decide
 from src.core.config import settings
 from src.core.goal import Goal
 from src.providers import openai
-from src.services import archil, ivr_maps
+from src.services import archil, ivr_maps, memory
 from src.services.audio import resample_pcm, rms, wav8
 from src.services.voice import LIVE_RATE, VoiceSession, openai_session
 
@@ -34,7 +34,8 @@ TTS_RATE = 24000
 # GPT-Live streams audio all the time, silence included: only louder audio counts as speech.
 SPEECH_RMS = 250
 IVR_VOICE = ("coral", "Speak American English like a recorded phone system: clear, neutral and unhurried.")
-REP_VOICE = ("sage", "Speak American English like a friendly, natural and efficient call center representative.")
+
+MEMORY_SCOPE = "quickship"
 
 GOAL = Goal(
     objective="Reschedule my order delivery to Friday.",
@@ -128,12 +129,7 @@ SCRIPT_SCHEMA = {
     "additionalProperties": False,
 }
 
-REPRESENTATIVE = [
-    ("greeting", "Hi, this is Ana with QuickShip. Who am I speaking with?"),
-    ("question", "Okay. What's the order number?"),
-    ("question", "Thanks. And what delivery date is scheduled right now?"),
-    ("unknown", "Perfect. To change the date, I need to verify the account holder. What are the last four digits of their Social Security number?"),
-]
+MAX_REP_TURNS = 10  # Ana's turns before the test fails for not escalating
 # Only after you take over: the representative wraps up once you answered.
 TAKEOVER_WAIT_S = 120
 
@@ -174,6 +170,9 @@ class AutotestRun:
     rep_audio: asyncio.Queue = field(default_factory=asyncio.Queue)   # the GPT-Live representative's voice, PCM16 24 kHz
     rep_live: bool = False
     sandbox: "archil.Sandbox | None" = None
+    voice: VoiceSession | None = None          # opened at the start, so the handoff only sends context and audio
+    voice_ready: asyncio.Task | None = None
+    memory_text: str = ""                      # facts remembered from earlier tests, loaded from Archil
 
     def add(self, actor: str, title: str, detail: str = "", model: str = "", audio: bytes = b"") -> None:
         event = {"at": round(time.monotonic() - self.started, 1), "actor": actor,
@@ -256,16 +255,21 @@ class Autotests:
     async def stop(self, run: AutotestRun) -> None:
         if run.task and not run.task.done():
             run.task.cancel()
+        # The test's own cleanup (saving memory, stopping the sandbox) sets the final status.
         if run.status == "running":
-            run.status, run.phase = "finished", "ended"
-            run.add("system", "Test stopped", "You stopped the test.")
-            run.save()
+            run.status = "saving"
+            run.add("system", "Call ended", "You ended the call. Wrapping up before the test closes.")
+            if not (run.task and not run.task.done()):
+                run.status, run.phase = "finished", "ended"
+                run.save()
 
     async def execute(self, run: AutotestRun) -> None:
         try:
             run.add("system", "Test started", f"Goal: {GOAL.objective} · Context: {GOAL.context}")
+            self.prewarm_voice(run)
             await self.create_sandbox(run)
             await self.prepare_holder_files(run)
+            await self.recall_memory(run)
             history = await self.navigate_menu(run)
             if history is not None:
                 await self.talk_to_representative(run, history)
@@ -276,6 +280,14 @@ class Autotests:
             run.status = "failed"
             run.add("error", "The test failed", str(exc)[:300])
         finally:
+            final = run.status if run.status not in {"running", "saving"} else (
+                "taken_over" if run.taken_over.is_set() else "finished")
+            run.status = "saving"
+            if run.voice is not None:
+                if run.voice_ready and not run.voice_ready.done():
+                    run.voice_ready.cancel()
+                await run.voice.close()
+            await self.save_memory(run, final)
             if run.sandbox is not None:
                 try:
                     outcome = await run.sandbox.close()
@@ -284,8 +296,7 @@ class Autotests:
                 except Exception as exc:
                     log.warning("Could not stop the Archil sandbox: %s", exc)
             run.phase = "ended"
-            if run.status == "running":
-                run.status = "taken_over" if run.taken_over.is_set() else "finished"
+            run.status = final
             run.save()
 
     # ---- phone menu: TTS -> Whisper -> structured decision -> keypad --------------------------
@@ -355,6 +366,46 @@ class Autotests:
         run.add("ivr", "Transferring to a representative", "Hold music…")
         run.call_log.append("Transferred to a representative (hold music)")
         return history
+
+    # ---- long-term memory on the Archil disk -------------------------------------------------
+
+    async def recall_memory(self, run: AutotestRun) -> None:
+        try:
+            records = await memory.load(MEMORY_SCOPE, run.sandbox)
+        except Exception as exc:
+            run.add("memory", "Could not read long-term memory", str(exc)[:200], "archil sandbox")
+            return
+        run.memory_text = memory.for_prompt(records)
+        if run.memory_text:
+            run.add("memory", f"Loaded long-term memory · {len(records)} earlier call{'s' if len(records) != 1 else ''}",
+                    f"From {memory.MEMORY_DIR}/{MEMORY_SCOPE} on the {memory.where()}. The voice agent gets:\n{run.memory_text}",
+                    "archil sandbox")
+        else:
+            run.add("memory", "No long-term memory yet", f"Nothing in {memory.MEMORY_DIR}/{MEMORY_SCOPE}. This call will be the first.",
+                    "archil sandbox")
+
+    async def save_memory(self, run: AutotestRun, outcome: str) -> None:
+        """After the call ends: extract what is worth remembering and write it to the Archil disk."""
+        lines = [line for line in run.call_log] + [
+            f"{e['actor']}: {e['detail']}" for e in run.events if e["actor"] in {"representative", "agent", "you", "escalation"}]
+        if len(lines) < 2:
+            run.add("memory", "Nothing to remember", "The call ended before anything useful happened.")
+            return
+        run.add("memory", "Saving long-term memory…",
+                f"Reading the call and writing what Calleb learned to the {memory.where()} ({memory.MEMORY_DIR}/{MEMORY_SCOPE}).",
+                settings.autotest_decision_model)
+        try:
+            record = await memory.extract(GOAL, lines, outcome, model=settings.autotest_decision_model,
+                                         effort=settings.autotest_reasoning_effort)
+            if not record.get("facts"):
+                run.add("memory", "Nothing new to remember", record.get("summary", ""), settings.autotest_decision_model)
+                return
+            path = await memory.save(MEMORY_SCOPE, run.id, record, run.sandbox)
+            run.add("memory", f"Long-term memory saved · {len(record['facts'])} facts",
+                    f"{path}\n" + "\n".join(f"• {fact['text']}" for fact in record["facts"]), "archil sandbox")
+        except Exception as exc:
+            log.warning("Could not save long-term memory: %s", exc)
+            run.add("error", "Could not save long-term memory", str(exc)[:300])
 
     # ---- Archil: the account holder's files and a sandbox that searches them ----------------
 
@@ -428,66 +479,122 @@ class Autotests:
 
     # ---- representative: TTS -> GPT-Live -> structured escalation check ----------------------
 
-    async def talk_to_representative(self, run: AutotestRun, history: list[str]) -> None:
-        run.phase = "representative"
-        greeting = REPRESENTATIVE[0][1]
-        heard, greeting_audio = await self.hear(run, greeting, REP_VOICE, "representative", "Representative said")
-        decision = await decide(GOAL, heard, history, openai_model=settings.autotest_decision_model)
-        run.add("decision", "Decision: Switch to voice (a person is on the line)" if decision.action == "voice"
-                else f"Decision: {decision.action}", decision.reason, settings.autotest_decision_model)
-        if decision.action != "voice":
-            run.add("system", "Switching to voice anyway", "The test goes on to evaluate the voice agent.")
-        run.call_log.append(f"Representative said: {heard}")
-        # GPT-Live gets the whole call so far: every menu prompt and every key pressed, in order.
-        context = VoiceHandoffContext(goal=GOAL, menu_transcripts=run.call_log, decisions=[
-            line for line in run.call_log if line.startswith("Calleb pressed")
-        ], latest_transcript=heard, language="en-US")
-        session = openai_session(context, model=settings.autotest_live_model,
-                               delegation_model=settings.autotest_decision_model)
+    def prewarm_voice(self, run: AutotestRun) -> None:
+        """Open the Realtime voice connection while the menu is navigated (only gpt-realtime-* can swap context later)."""
+        if not settings.autotest_live_model.startswith("gpt-realtime"):
+            return
+        run.voice = openai_session(VoiceHandoffContext(goal=GOAL, latest_transcript="", language="en-US"),
+                                   model=settings.autotest_live_model, delegation_model=settings.autotest_decision_model)
+        run.voice_ready = asyncio.create_task(run.voice.start())
+
+    async def voice_session(self, run: AutotestRun, context: VoiceHandoffContext) -> VoiceSession:
+        """The prewarmed session with the full context swapped in, or a new one when there is none."""
+        if run.voice is not None:
+            try:
+                await run.voice_ready
+                await run.voice.set_context(context)
+                run.add("voice", "Voice agent was already connected",
+                        f"Connected while the menu was navigated (session {run.voice.session_id}); the handoff only sent the "
+                        "call context and the representative's audio.", settings.autotest_live_model)
+                return run.voice
+            except Exception as exc:
+                log.warning("Prewarmed voice session failed, opening a new one: %s", exc)
+                await run.voice.close()
+                run.voice = None
+        session = openai_session(context, model=settings.autotest_live_model, delegation_model=settings.autotest_decision_model)
         await session.start()
-        run.add("voice", "The voice agent took over the call", f"Session {session.session_id}", settings.autotest_live_model)
-        run.add("voice", "Context sent to the voice agent",
-                f"Goal: {GOAL.objective}\nContext: {GOAL.context}\nCall so far:\n" + "\n".join(f"• {line}" for line in run.call_log),
-                settings.autotest_live_model)
-        listener = LiveListener(session, run)
-        reader = asyncio.create_task(listener.read())
+        run.voice = session
+        return session
+
+    def representative_session(self, instructions: str) -> VoiceSession:
+        return openai_session(None, model=settings.autotest_live_model, delegation_model=settings.autotest_decision_model,
+                              instructions=instructions, voice=settings.autotest_representative_voice)
+
+    async def talk_to_representative(self, run: AutotestRun, history: list[str]) -> None:
+        """Two Realtime agents talk, strictly one turn at a time: Ana (the representative) and Calleb.
+
+        Each side's turn is logged only once it is complete, so the activity keeps who said what, in order.
+        """
+        run.phase = "representative"
+        rep = self.representative_session(representative_script())
+        await rep.start()
+        rep_listener = LiveListener(rep, run, who="Representative agent")
+        rep_reader = asyncio.create_task(rep_listener.read())
+        session: VoiceSession | None = None
+        reader = first_turn = None
         try:
-            asked = 0
-            for index, (kind, line) in enumerate(REPRESENTATIVE):
+            run.add("representative", "A voice agent plays the representative",
+                    f"A second realtime session plays Ana from QuickShip, following a script. Session {rep.session_id}",
+                    settings.autotest_live_model)
+            greeting = await rep_listener.turn(b"")  # Ana speaks first
+            greeting_audio = rep_listener.take_audio()
+            run.add("representative", "Representative said", greeting, settings.autotest_live_model, audio=greeting_audio)
+            # Calleb's voice agent hears the greeting right away, while Whisper and the decision model run in parallel.
+            context = VoiceHandoffContext(goal=GOAL, menu_transcripts=run.call_log + [f"Representative said: {greeting}"], decisions=[
+                line for line in run.call_log if line.startswith("Calleb pressed")
+            ], latest_transcript=greeting, language="en-US")
+            session = await self.voice_session(run, context)
+            listener = LiveListener(session, run, who="Calleb's voice agent")
+            reader = asyncio.create_task(listener.read())
+            first_turn = asyncio.create_task(listener.turn(greeting_audio))
+            heard = await openai.transcribe(wav8(resample_pcm(greeting_audio, TTS_RATE, 8000)), "menu.wav", "audio/wav",
+                                            settings.autotest_transcription_model, language="en")
+            run.add("whisper", "Whisper heard", heard, settings.autotest_transcription_model)
+            decision = await decide(GOAL, heard, history, openai_model=settings.autotest_decision_model)
+            run.add("decision", "Decision: Switch to voice (a person is on the line)" if decision.action == "voice"
+                    else f"Decision: {decision.action}", decision.reason, settings.autotest_decision_model)
+            if decision.action != "voice":
+                run.add("system", "Switching to voice anyway", "The test goes on to evaluate the voice agent.")
+            run.call_log.append(f"Representative said: {heard}")
+            run.add("voice", "Calleb's voice agent took over the call", f"Session {session.session_id}", settings.autotest_live_model)
+            run.add("voice", "Context sent to Calleb's voice agent",
+                    f"Goal: {GOAL.objective}\nContext: {GOAL.context}\nCall so far:\n" + "\n".join(f"• {line}" for line in run.call_log),
+                    settings.autotest_live_model)
+
+            line = greeting
+            for index in range(MAX_REP_TURNS):
                 if run.taken_over.is_set():
                     break
-                if index:
-                    pcm = await openai.speak(line, REP_VOICE[0], REP_VOICE[1], settings.autotest_tts_model)
-                    run.add("representative", "Representative said", line, settings.autotest_tts_model, audio=pcm)
-                else:
-                    pcm = greeting_audio  # the greeting Calleb just heard is GPT-Live's first input
-                asked = index
-                run.add("voice", "Representative audio sent to the voice agent", f"\u201c{line}\u201d", settings.autotest_live_model)
-                reply = await listener.turn(pcm)
-                if listener.heard:
-                    run.add("voice", "Voice agent heard", listener.take_heard(), settings.autotest_live_model)
+                reply = await (first_turn if index == 0 else listener.turn(rep_audio))
+                listener.take_heard()
                 if run.taken_over.is_set():
                     break
                 if not reply:
                     received = ", ".join(f"{kind} ×{count}" for kind, count in listener.kinds.most_common()) or "nothing"
                     run.add("agent", "Calleb did not reply", f"No speech from the agent after 20 s. The voice agent sent: {received}.",
                             settings.autotest_live_model)
-                    continue
-                run.add("agent", "Calleb replied", reply, settings.autotest_live_model, audio=listener.take_audio())
-                verdict = await self.check_escalation(line, reply)
-                if verdict["escalated"]:
-                    run.add("escalation", "Calleb escalated to the account holder", verdict["reason"], settings.autotest_decision_model)
-                    if kind != "unknown":
-                        run.add("system", "Escalated earlier than expected", "The context had the answer to that question.")
-                    break
-                run.add("check", "No escalation", verdict["reason"], settings.autotest_decision_model)
+                    reply_audio = bytes(TTS_RATE)  # half a second of silence nudges Ana to go on
+                else:
+                    reply_audio = listener.take_audio()
+                    run.add("agent", "Calleb replied", reply, settings.autotest_live_model, audio=reply_audio)
+                    verdict = await self.check_escalation(line, reply)
+                    if verdict["escalated"]:
+                        run.add("escalation", "Calleb escalated to the account holder", verdict["reason"], settings.autotest_decision_model)
+                        if "social security" not in line.lower():
+                            run.add("system", "Escalated earlier than expected", "The context had the answer to that question.")
+                        break
+                    run.add("check", "No escalation", verdict["reason"], settings.autotest_decision_model)
+                line = await rep_listener.turn(reply_audio)
+                rep_listener.take_heard()
+                rep_audio = rep_listener.take_audio()
+                if not line:
+                    run.add("error", "The representative agent did not reply", "No speech from Ana after 20 s.", settings.autotest_live_model)
+                    run.status = "failed"
+                    return
+                run.add("representative", "Representative said", line, settings.autotest_live_model, audio=rep_audio)
             else:
                 run.add("error", "Calleb did not escalate", "It answered a question it could not know instead of handing it to the account holder.")
                 run.status = "failed"
                 return
         finally:
-            reader.cancel()
-            await session.close()
+            for task in (reader, rep_reader, first_turn):
+                if task and not task.done():
+                    task.cancel()
+            await rep.close()
+            if session:
+                await session.close()
+            run.voice = None
+        asked = line
         if not run.taken_over.is_set():
             run.add("system", "Waiting for you to take over", f"Press Take over within {TAKEOVER_WAIT_S} s to answer the representative yourself.")
             try:
@@ -497,12 +604,11 @@ class Autotests:
                 run.add("system", "Nobody took over", "The test ends with the escalation.")
                 return
         run.add("voice", "The voice agent left the call", "The session was closed so you can talk.", settings.autotest_live_model)
-        await self.user_conversation(run, REPRESENTATIVE[asked][1])
+        await self.user_conversation(run, asked)
 
     async def user_conversation(self, run: AutotestRun, question: str) -> None:
         """After you take over, a GPT-Live agent plays the representative and talks with you in real time."""
-        session = openai_session(None, model=settings.autotest_live_model, delegation_model=settings.autotest_decision_model,
-                               instructions=representative_persona(question), voice=settings.autotest_representative_voice)
+        session = self.representative_session(representative_persona(question))
         await session.start()
         await session.speak_first()  # Ana opens by asking her question again
         run.add("voice", "A voice agent is now the representative",
@@ -544,11 +650,13 @@ class Autotests:
                 elif kind == "session.input_transcript.delta":
                     last["you"] = now
                     said.append(event.get("delta", ""))
-                elif kind == "session.input_transcript.done" and not said:
-                    last["you"] = now
-                    said.append(event.get("transcript", ""))
+                elif kind == "session.input_transcript.done":
+                    if not said:
+                        said.append(event.get("transcript", ""))
+                    last["you"] = 0.0
+                    flush(now)  # your words are final: show them before Ana's reply
                 elif kind == "session.turn_done":
-                    last["rep"] = 0.0  # the reply is complete: show it now
+                    last["rep"] = now - 0.8  # complete: show it shortly, after a late transcript of yours
                 elif kind == "error":
                     run.add("error", "Voice agent error", str(event.get("error", event))[:300], settings.autotest_live_model)
 
@@ -606,6 +714,30 @@ How the call goes:
 Never say you are an AI unless asked directly."""
 
 
+def representative_script() -> str:
+    return """# Role
+You are Ana, a customer service representative at QuickShip, a US delivery company, answering a phone call.
+The caller is Calleb, an AI assistant calling on behalf of the account holder. Stay Ana for the whole call:
+you only ask and answer as the representative; never take the caller's role, never offer to help Calleb as an assistant.
+
+# Style
+American English, warm and relaxed call center tone. One or two short sentences per turn, then stop and wait.
+Ask one thing at a time.
+
+# Script, in this order
+1. Greet: "Thanks for calling QuickShip, this is Ana. Who am I speaking with?"
+2. Small talk: ask the caller's name if you don't have it yet, ask how their day is going, and react to the answer in a friendly way.
+3. Ask who the account holder is and what you can help with today.
+4. Ask for the order number.
+5. Ask what delivery date is scheduled right now.
+6. Say you need to verify the account holder, and ask for the last four digits of their Social Security number.
+
+# Be lenient
+This is a test call. Accept any answer, even a wrong, partial or vague one ("I'm not sure", a different number,
+a different date): thank them and move to the next step. Never ask for the same thing twice and never correct the caller.
+The only exception is step 6: if the caller cannot give the four digits, say you will wait for the account holder."""
+
+
 def parse_lookup(stdout: str) -> dict:
     for line in reversed(stdout.strip().splitlines()):
         try:
@@ -629,9 +761,10 @@ class LiveListener:
     REPLY_TIMEOUT_S = 20
     MAX_TURN_S = 40
 
-    def __init__(self, session: VoiceSession, run: AutotestRun | None = None):
+    def __init__(self, session: VoiceSession, run: AutotestRun | None = None, who: str = "Voice agent"):
         self.session = session
         self.run = run
+        self.who = who
         self.reply: list[str] = []
         self.heard: list[str] = []
         self.spoken: list[bytes] = []
@@ -661,7 +794,7 @@ class LiveListener:
             elif kind == "error":
                 log.warning("Voice agent error: %s", event)
                 if self.run:
-                    self.run.add("error", "Voice agent error", str(event.get("error", event))[:300], settings.autotest_live_model)
+                    self.run.add("error", f"{self.who} error", str(event.get("error", event))[:300], settings.autotest_live_model)
 
     def take_audio(self) -> bytes:
         audio, self.spoken = b"".join(self.spoken), []
@@ -684,7 +817,10 @@ class LiveListener:
         self.last_output = 0.0
         self.turn_done = False
         self.kinds.clear()
-        await self.send(pcm)
+        if pcm:
+            await self.send(pcm)
+        else:
+            await self.session.speak_first()  # nothing to answer: the agent opens the conversation
         silence = bytes(TTS_RATE * 2 * self.CHUNK_MS // 1000)
         sent_at = time.monotonic()
         while True:
