@@ -21,7 +21,7 @@ function updateView(nextView, { focus, restore }) {
   workspace.hidden = !inCall;
   workspaceNav.hidden = !inCall;
   tryCall.hidden = inCall;
-  document.title = inCall ? 'CalleB — Call simulation' : 'Calleb — Phone calls, handled.';
+  document.title = inCall ? 'Calleb — Call room' : 'Calleb — Phone calls, handled.';
 
   document.dispatchEvent(new CustomEvent('calleb:viewchange', {detail:nextView}));
   if (!focus) return;
