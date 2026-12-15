@@ -195,9 +195,11 @@ function setup() {
     <form id="setupForm" class="panel form-panel" aria-busy="${inFlight}">
       <ol class="steps-inline" aria-label="Call setup progress">${steps.map((label, index) =>
         `<li ${index === step ? 'aria-current="step"' : ''} class="${index < step ? 'passed' : ''}">${label}</li>`).join('')}</ol>
-      <h1 id="workspaceHeading" tabindex="-1">${title}</h1><p class="panel-intro">${description}</p>
-      <div class="step-content"><fieldset class="step-fields" ${inFlight ? 'disabled' : ''}>${fields}</fieldset></div>
-      <p class="field-error" data-setup-error role="status" ${setupError ? '' : 'hidden'}>${esc(setupError)}</p>
+      <div class="step-content">
+        <h1 id="workspaceHeading" tabindex="-1">${title}</h1><p class="panel-intro">${description}</p>
+        <p class="field-error" data-setup-error role="status" ${setupError ? '' : 'hidden'}>${esc(setupError)}</p>
+        <fieldset class="step-fields" ${inFlight ? 'disabled' : ''}>${fields}</fieldset>
+      </div>
       <footer class="form-footer" data-room-position="setup-actions">
         ${step === 0 ? samplesMenu() : `<button class="btn btn-plain" type="button" data-action="back" ${inFlight ? 'disabled' : ''}>← Back</button>`}
         <button class="btn btn-primary" type="submit" ${inFlight ? 'disabled' : ''}>${submitLabel()}</button>

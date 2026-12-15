@@ -60,8 +60,11 @@ small { font-size: 12px; }
 .status.idle::before { background: var(--muted-dark); }
 
 .panel { padding: clamp(17px, 3vw, 28px); border: 1px solid var(--line-dark); border-radius: 13px; background: var(--raised); }
-.form-panel { display: flex; flex-direction: column; min-height: 400px; }
-.form-panel:has(.steps-inline) { min-height: 423px; }
+.form-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  block-size: clamp(360px, calc(100svh - 120px), 500px);
+}
 .panel h1 { font-size: clamp(26px, 3.6vw, 37px); line-height: 1.08; font-weight: 550; letter-spacing: -.057em; overflow-wrap: anywhere; }
 .panel-intro { margin: 9px 0 19px; font-size: 14px; color: var(--dim); line-height: 1.45; }
 
@@ -72,14 +75,29 @@ small { font-size: 12px; }
 
 .step-fields { min-width: 0; display: grid; gap: 12px; border: 0; margin: 0; padding: 0; }
 .takeover, .room-mode-note { font-size: 13px; color: var(--dim); }
-.step-content { display: grid; align-content: start; gap: 12px; }
+.step-content {
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+  padding: 5px;
+  margin-inline: -5px;
+}
+.step-content > .field-error { margin-bottom: 12px; }
 .field { display: grid; gap: 6px; font-size: 13px; font-weight: 500; }
 .field input,.field textarea { min-width: 0; width: 100%; border: 1px solid var(--control-line-dark); border-radius: 8px; background: var(--panel-deep); color: var(--bright); padding: 10px 12px; font-size: 16px; font-weight: 400; }
 .field textarea { min-height: 96px; resize: vertical; }
 .field input::placeholder,.field textarea::placeholder { color: var(--muted-dark); }
 .field-error { color: var(--danger-text); font-size: 13px; }
-.form-footer { display: flex; justify-content: space-between; margin-top: auto; padding-top: 21px; gap: 8px; }
-.form-footer > [type="submit"] { margin-left: auto; }
+.form-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 9rem);
+  align-items: center;
+  gap: 8px;
+  padding-top: 16px;
+}
+.form-footer > .btn, .room-samples > .btn { justify-self: start; max-inline-size: 100%; padding-inline: 10px; white-space: normal; }
+.form-footer > [type="submit"] { grid-column: 2; inline-size: 100%; }
 .room-samples { position: relative; }
 .room-samples-menu { position: absolute; bottom: calc(100% + 5px); left: 0; z-index: 1; display: grid; min-width: max-content; padding: 4px; border: 1px solid var(--line-dark); border-radius: 8px; background: var(--raised); }
 .room-samples-menu .btn { justify-content: start; }
